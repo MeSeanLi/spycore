@@ -1,0 +1,117 @@
+"""UIA 访问层的异常分类。
+
+为什么要自己分：comtypes 抛上来的都是 ``COMError``，``hresult`` 三位数字一把抓，
+调用方没法区分「元素没了」和「权限不够」。这里按 HRESULT 一次映射成有语义的类型，
+异常消息里带上操作、目标摘要和 hresult 十六进制，排查时不用再去猜是哪一步。
+"""
+
+from __future__ import annotations
+
+
+class UiaError(Exception):
+    """所有 UIA 层异常的基类。``hresult`` 为 None 表示不是 COM 抛出来的。"""
+
+    def __init__(self, message: str, *, hresult: int | None = None, op: str = '') -> None:
+        self.hresult = hresult
+        self.op = op
+        prefix = f'[{op}] ' if op else ''
+        suffix = f' (hresult=0x{hresult:08X})' if hresult is not None else ''
+        super().__init__(f'{prefix}{message}{suffix}')
+
+
+class UiaTimeout(UiaError):
+    """等待或调用超过预算。可重试。"""
+
+
+class UiaNotFound(UiaError):
+    """按条件查不到元素。多数情况下是正常的业务结果，不是故障。"""
+
+
+class UiaStale(UiaError):
+    """元素句柄已失效（界面重建、列表刷新）。需要按定位链重新解析。"""
+
+
+class UiaPatternUnsupported(UiaError):
+    """目标控件不支持该 Pattern。属于能力边界，不要重试。"""
+
+
+class UiaAccessDenied(UiaError):
+    """权限不足：UIPI 隔离、受保护进程、管理员窗口。不要尝试绕过。"""
+
+
+class UiaTargetGone(UiaError):
+    """目标进程已退出或 RPC 断开。"""
+
+
+class UiaCancelled(UiaError):
+    """调用方取消。"""
+
+
+#: HRESULT -> 异常类型。只收实测会遇到的，不臆造。
+_HRESULT_MAP = {
+    0x80070005: UiaAccessDenied,            # E_ACCESSDENIED
+    0x80040200: UiaPatternUnsupported,      # UIA_E_ELEMENTNOTENABLED
+    0x80040201: UiaStale,                   # UIA_E_ELEMENTNOTAVAILABLE
+    0x80040202: UiaError,                   # UIA_E_NOCLICKABLEPOINT（点击点不可用）
+    0x80040203: UiaPatternUnsupported,      # UIA_E_PROXYASSEMBLYNOTLOADED
+    0x80040204: UiaPatternUnsupported,      # UIA_E_NOTSUPPORTED
+    0x80131505: UiaTimeout,                 # COR_E_TIMEOUT
+    0x800706BA: UiaTargetGone,              # RPC_S_SERVER_UNAVAILABLE
+    0x80010108: UiaTargetGone,              # RPC_E_DISCONNECTED
+    0x80004005: UiaError,                   # E_FAIL
+}
+
+#: HRESULT -> 中文说明，抛异常时直接带上，省一次查表。
+_HRESULT_HINT = {
+    0x80070005: '权限不足或被 UIPI 拦截',
+    0x80040200: '控件当前不可用',
+    0x80040201: '元素已失效，需要重新定位',
+    0x80040202: '没有可点击的点',
+    0x80040203: '目标进程未加载 UIA 代理',
+    0x80040204: '该控件不支持此 Pattern',
+    0x80131505: 'UIA 调用超时',
+    0x800706BA: '目标进程的 RPC 通道断开',
+    0x80010108: 'COM 连接已断开，目标可能已退出',
+    0x80004005: '目标程序内部失败',
+}
+
+
+def _hresult_of(exc: BaseException) -> int | None:
+    """从 comtypes.COMError / OSError 里取有符号 hresult，统一成无符号整数。"""
+    value = getattr(exc, 'hresult', None)
+    if value is None and exc.args and isinstance(exc.args[0], int):
+        value = exc.args[0]
+    if value is None:
+        return None
+    return value & 0xFFFFFFFF
+
+
+def classify(exc: BaseException, *, op: str = '', detail: str = '') -> UiaError:
+    """把底层异常翻译成本层异常。已经是本层异常的原样返回。"""
+    if isinstance(exc, UiaError):
+        return exc
+    code = _hresult_of(exc)
+    if code is None:
+        return UiaError(f'{detail or exc}', op=op)
+    kind = _HRESULT_MAP.get(code, UiaError)
+    hint = _HRESULT_HINT.get(code, str(exc))
+    return kind(f'{detail or hint}', hresult=code, op=op)
+
+
+def is_null_pointer(exc: BaseException) -> bool:
+    """comtypes 把「NULL 指针」当 ValueError 抛，而不是返回 None。
+
+    实测来源：WinForms 控件上 ``FindFirst`` 没有命中时、``GetCurrentPattern``
+    要的 Pattern 不存在时，都会抛 ``ValueError('NULL COM pointer access')``。
+    对这两种情况，正确语义分别是「没找到」和「不支持」，不该当异常往上抛。
+    """
+    return isinstance(exc, ValueError) and 'NULL COM pointer' in str(exc)
+
+
+def is_stale(exc: BaseException) -> bool:
+    """元素在遍历途中失效：列表刷新、界面重建、provider 换了底层元素。
+
+    资源监视器（``WdcWindow``）是极端例子——它每秒重画，缓存快照还没读完
+    就过期，实时的 ``Current*`` 也会回 ``0x80040201``。这不是故障，是它的常态。
+    """
+    return isinstance(exc, UiaStale)

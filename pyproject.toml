@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spycore"
+version = "0.2.1"
+description = "Fast, self-managed Windows UI Automation layer for Python (direct IUIAutomation, no wrapper package)"
+readme = "pkg/README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "comtypes>=1.4",
+  # uiapi/guard.py 的 ProcessGuard 用它盯崩溃进程；session.tree(crash_watch>0) 会
+  # 懒加载到它。v0.1.0 漏声明，干净环境里那条路直接 ModuleNotFoundError（外部验收 B-2）。
+  "psutil>=5.9",
+]
+license = { text = "Proprietary" }
+keywords = ["uiautomation", "windows", "accessibility", "rpa", "comtypes"]
+
+# 暂无对外文档站：留占位 URL 会让 `pip show` 点到不存在的主机，看起来像假元数据。
+# 等真有站点再补 [project.urls]，否则不如不写。
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["spycore", "spycore.*"]

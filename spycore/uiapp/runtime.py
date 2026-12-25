@@ -1,0 +1,218 @@
+"""COM 绑定与共享对象。
+
+只做三件事：把 ``UIAutomationCore`` 类型库绑上来、持有唯一的 ``IUIAutomation``、
+提供复用的缓存请求与条件工厂。所有对象都是**线程绑定**的，只在工作线程里用。
+
+类型库生成说明：``GetModule`` 首次调用会在
+``%LOCALAPPDATA%\\Temp\\comtypes_cache`` 现场生成 ``comtypes/gen/UIAutomationClient.py``。
+打包时必须把生成物 vendor 进仓库，否则装到别的机器上会在运行期现场编译，
+目标机 Temp 不可写就直接崩。
+"""
+
+from __future__ import annotations
+
+import threading
+
+import comtypes.client as cc
+
+from .props import PROPERTY_IDS, build_tree_cache_request
+
+#: TreeScope 常量（UIAutomationClient 里的枚举值）
+SCOPE_ELEMENT = 1
+SCOPE_CHILDREN = 2
+SCOPE_DESCENDANTS = 4
+SCOPE_SUBTREE = 7
+
+#: AutomationElementMode：Full 下 provider 才回结构（拿子级要用）
+AutomationElementMode_Full = 1
+
+
+#: 首次绑定的串行化锁（见 ``Runtime.bind``，外部验收 S-2）。
+_BIND_LOCK = threading.Lock()
+
+
+class Runtime:
+    """IUIAutomation 的唯一持有者。仅在 COM 工作线程上创建与使用。"""
+
+    def __init__(self) -> None:
+        self._uia = None
+        self._uia_mod = None
+        self._cache_request = None
+        self._subtree_request = None
+        self._true_condition = None
+        self._walker = None
+        self._raw_walker = None
+
+    # ---------------------------------------------------------------- 绑定
+
+    def bind(self) -> None:
+        """生成/加载类型库并创建 IUIAutomation。重复调用是空操作。
+
+        首次 ``GetModule`` 会在临时目录现场生成类型库代码，多个线程同时撞进
+        来会一起写同一个文件 —— 实测 4 线程冷启动 3/4 失败并抛裸
+        ``COMError(-2147467259)``（外部验收 S-2）。这里用模块级锁把**首次**
+        绑定串行化；已绑定的对象后续直接返回，不进锁。
+        """
+        if self._uia is not None:
+            return
+        with _BIND_LOCK:
+            if self._uia is not None:
+                return
+            cc.GetModule('UIAutomationCore.dll')
+            import comtypes.gen.UIAutomationClient as uia_mod  # 类型库生成后才能导入
+
+            self._uia_mod = uia_mod
+            self._uia = cc.CreateObject(uia_mod.CUIAutomation, interface=uia_mod.IUIAutomation)
+
+    @property
+    def uia(self):
+        if self._uia is None:
+            self.bind()
+        return self._uia
+
+    @property
+    def module(self):
+        if self._uia_mod is None:
+            self.bind()
+        return self._uia_mod
+
+    # ---------------------------------------------------------------- 共享对象
+
+    def root(self):
+        """桌面根元素。"""
+        return self.uia.GetRootElement()
+
+    @property
+    def walker(self):
+        """控件视图遍历器：沿父链上溯。每次取都会新建对象，这里缓存一份。"""
+        if self._walker is None:
+            self._walker = self.uia.ControlViewWalker
+        return self._walker
+
+    @property
+    def raw_walker(self):
+        """**原始视图**遍历器：建树与定位复核都必须用它。
+
+        控件视图会漏掉一层的「壳」元素。实测任务管理器：
+        ``RawViewWalker`` 给 ``NativeHWNDHost → TmWindow → Pane(apptab_tables)``，
+        控件视图直接给 ``NativeHWNDHost → WdcTab/TmScrollViewer`` —— 少掉的
+        那一层正好把按树生成的 ``Depth`` 整体错位，复核必然报「层级没对上」。
+        """
+        if self._raw_walker is None:
+            self._raw_walker = self.uia.RawViewWalker
+        return self._raw_walker
+
+    @property
+    def true_condition(self):
+        """全匹配条件，可反复使用，不要在里面改属性。"""
+        if self._true_condition is None:
+            self._true_condition = self.uia.CreateTrueCondition()
+        return self._true_condition
+
+    @property
+    def cache_request(self):
+        """16 属性的缓存请求，全进程共用一个实例。
+
+        共用是安全的：``IUIAutomationCacheRequest`` 只描述「要取哪些属性」，
+        ``FindAllBuildCache`` 每次调用都按它现取一份新快照。
+        """
+        if self._cache_request is None:
+            req = self.uia.CreateCacheRequest()
+            for pid in PROPERTY_IDS.values():
+                req.AddProperty(pid)
+            self._cache_request = req
+        return self._cache_request
+
+    @property
+    def subtree_cache_request(self):
+        """带 ``TreeScope_Subtree`` 的缓存请求：一次调用把整棵子树装进缓存。
+
+        和 :attr:`cache_request` 的区别只在作用域：那个只缓存被 Find 命中的
+        那一个元素，结构（子级指针）不进缓存，于是拿子级必须再问一次
+        provider —— 一层一个跨进程往返。这个把整个子树的结构和 16 个属性
+        一次带回来，之后 ``GetCachedChildren()`` 纯本地展开。
+
+        ``AutomationElementMode`` 必须是 Full：NoFull 下 provider 不回结构，
+        ``GetCachedChildren`` 会一个都取不到。
+        """
+        if self._subtree_request is None:
+            # 请求本体与 gcs 共用一处定义（build_tree_cache_request）：
+            # 这里走控制视图 + 建树用的 7 项属性，gcs 补 raw 视图与
+            # IsControlElement。两份实现分头维护就会漏掉 Mode=Full 这类前提。
+            self._subtree_request = build_tree_cache_request(self.uia)
+        return self._subtree_request
+
+    # ---------------------------------------------------------------- 条件工厂
+
+    def property_condition(self, pid: int, value):
+        return self.uia.CreatePropertyCondition(pid, value)
+
+    def and_condition(self, *conditions):
+        if not conditions:
+            return self.true_condition
+        result = conditions[0]
+        for extra in conditions[1:]:
+            result = self.uia.CreateAndCondition(result, extra)
+        return result
+
+    def or_condition(self, *conditions):
+        if not conditions:
+            return self.true_condition
+        result = conditions[0]
+        for extra in conditions[1:]:
+            result = self.uia.CreateOrCondition(result, extra)
+        return result
+
+    # ---------------------------------------------------------------- 元素比较
+
+    def compare_elements(self, a, b) -> bool:
+        """两个原始元素是不是同一个 UIA 元素（老库 ``ControlsAreSame``）。
+
+        交给 ``CompareElements`` 而不是比 RuntimeId：跨进程回来的两份代理
+        量，RuntimeId 相等不等于同一元素（元素可能已被重建），否则会把
+        「换了身的同一个位置」误判成命中。NULL 指针先挡掉再进 COM。
+        """
+        if a is None or b is None:
+            return False
+        from .errors import is_null_pointer     # 局部导入，避免包内循环
+        try:
+            return bool(self.uia.CompareElements(a, b))
+        except Exception as exc:                # noqa: BLE001
+            if is_null_pointer(exc):
+                return False
+            raise
+
+    # ---------------------------------------------------------------- 释放
+
+    def release(self) -> None:
+        """主动放掉 COM 引用，便于工作线程退出。"""
+        self._cache_request = None
+        self._true_condition = None
+        self._walker = None
+        self._uia = None
+        self._uia_mod = None
+
+
+_LOCAL = threading.local()
+
+
+def thread_runtime() -> Runtime:
+    """当前线程的 Runtime：**一个 COM 线程一份**，绝不跨线程传。
+
+    进程里现在有两条常驻 COM 线程（捕获/建树、悬停探测/复核），COM 对象
+    有线程亲和性，所以两边各持一份，靠这个函数各取各的。同一线程内重复
+    调用拿到的是同一个实例，缓存请求与条件对象不会重复创建。
+    """
+    runtime = getattr(_LOCAL, 'runtime', None)
+    if runtime is None:
+        runtime = Runtime()
+        _LOCAL.runtime = runtime
+    return runtime
+
+
+def drop_thread_runtime() -> None:
+    """线程退出前放掉本线程的 Runtime（CoUninitialize 之前调用）。"""
+    runtime = getattr(_LOCAL, 'runtime', None)
+    if runtime is not None:
+        runtime.release()
+        _LOCAL.runtime = None

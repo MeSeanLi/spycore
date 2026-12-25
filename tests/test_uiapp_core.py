@@ -1,0 +1,325 @@
+"""uiapp 层无 COM 依赖的单元测试。
+
+覆盖：属性归一化、控件类型名、Node 遍历、build_tree 的深度/节点上限/取消、
+异常分类、Metrics 计数。真正调 UIA 的部分在 ``_team/bench_uiapp.py``，
+不放进 pytest——它依赖真实桌面，CI 上必然不稳定。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from spycore.uiapp.errors import UiaCancelled, UiaPatternUnsupported, UiaStale, UiaTargetGone, classify
+from spycore.uiapp.metrics import Metrics
+from spycore.uiapp.props import control_type_name, normalize, rect_size
+from spycore.uiapp.screen import contains_point
+from spycore.uiapi.walk import Node, PROGRESS_STRIDE, build_tree
+
+
+class FakeEl:
+    """最小的 Element 替身：只有 build_tree 会碰的属性与 children()。"""
+
+    def __init__(self, name='', control_type=50000, children=(), *, class_name='', aid=''):
+        self._children = list(children)
+        self.name = name
+        self.control_type = control_type
+        self.control_type_name = control_type_name(control_type)
+        self.class_name = class_name
+        self.automation_id = aid
+        self.rect = (0, 0, 10, 10)
+        self.runtime_id = ()
+        self.process_id = 1
+        self.framework_id = 'Win32'
+        self.is_enabled = True
+        self.is_offscreen = False
+
+    def children(self, *, cached=True):
+        return list(self._children)
+
+    def prime_subtree(self):
+        """默认不支持子树缓存：返回 None 让 build_tree 走逐层枚举这条老路。
+
+        真机上的 Element 会一次把整棵子树装进缓存（见 element.prime_subtree），
+        这个替身刻意**不**模拟它 —— 老路必须一直有一条用例守着，否则哪天子树
+        缓存在某个 provider 上失效，没人知道回退分支还在不在。
+        """
+        return None
+
+
+# ---------------------------------------------------------------- 属性归一化
+
+
+def test_normalize_rect_from_cached_double_array():
+    """缓存路径的矩形是 double[4] = (left, top, 宽, 高)，必须换算成 right/bottom。"""
+    assert normalize(30001, (1783.0, 0.0, 137.0, 36.0)) == (1783, 0, 1920, 36)
+
+
+def test_normalize_rect_from_rect_struct():
+    class Rect:
+        left, top, right, bottom = 10, 20, 110, 220
+
+    assert normalize(30001, Rect()) == (10, 20, 110, 220)
+
+
+def test_normalize_runtime_id_rejects_garbage():
+    assert normalize(30000, None) == ()
+    assert normalize(30000, [1, 2, 3]) == (1, 2, 3)
+
+
+def test_normalize_strings_and_bools():
+    assert normalize(30005, None) == ''
+    assert normalize(30005, '确定') == '确定'
+    assert normalize(30010, 1) is True
+    assert normalize(30010, 0) is False
+
+
+def test_control_type_name_known_and_unknown():
+    assert control_type_name(50000) == 'Button'
+    assert control_type_name(50032) == 'Window'
+    assert control_type_name(59999) == 'Custom'
+
+
+def test_rect_size_clamps_negative():
+    assert rect_size((10, 20, 130, 60)) == (120, 40)
+    assert rect_size((10, 20, 5, 3)) == (0, 0)
+    assert rect_size(None) == (0, 0)
+
+
+# ---------------------------------------------------------------- 屏幕范围
+
+
+def test_virtual_bounds_accepts_negative_origin():
+    """副屏放到左侧时虚拟屏左边界为负，判定不能假设从 0 起算。"""
+    bounds = (-1920, 0, 1920, 1080)
+    assert contains_point(-1920, 0, bounds) is True
+    assert contains_point(-1, 500, bounds) is True
+    assert contains_point(-1921, 500, bounds) is False
+    assert contains_point(1920, 500, bounds) is False      # 右开
+
+
+def test_contains_point_rejects_points_without_monitor():
+    """屏幕外的坐标：UIA 会回主屏桌面，必须在进 UIA 前挡掉。"""
+    bounds = (0, 0, 3840, 1080)
+    assert contains_point(2500, 500, bounds) is True       # 副屏
+    assert contains_point(-500, 500, bounds) is False      # 左侧没有屏
+    assert contains_point(500, 1200, bounds) is False      # 下边界外
+
+
+def test_stale_node_keeps_placeholder_and_counts():
+    """单个节点失效只留占位，不毁掉整棵树（资源监视器那种每秒重画的界面）。"""
+    class StaleEl(FakeEl):
+        @property
+        def name(self):
+            raise UiaStale('元素已失效', hresult=0x80040201, op='get_live')
+
+        @name.setter
+        def name(self, value):
+            pass
+
+    dead = StaleEl('x')
+    root = FakeEl('root', children=[dead, FakeEl('alive')])
+    metrics = Metrics()
+    tree, _truncated = build_tree(root, cached=True, metrics=metrics)
+    assert [c.stale for c in tree.children] == [True, False]
+    assert metrics.count('stale') == 1
+    assert tree.children[0].children == []
+
+
+# ---------------------------------------------------------------- 树
+
+
+def sample_tree():
+    leaf_a = FakeEl('a', 50000)
+    leaf_b = FakeEl('b', 50020)
+    mid = FakeEl('mid', 50026, children=[leaf_a, leaf_b])
+    tail = FakeEl('tail', 50000)
+    return FakeEl('root', 50032, children=[mid, tail])
+
+
+def test_build_tree_shapes_and_order():
+    root, truncated = build_tree(sample_tree())
+    assert not truncated
+    assert [c.name for c in root.children] == ['mid', 'tail']
+    assert [c.name for c in root.children[0].children] == ['a', 'b']
+    assert root.children[0].children[0].depth == 2
+
+
+def test_build_tree_depth_limit():
+    root, _ = build_tree(sample_tree(), max_depth=1)
+    assert [c.name for c in root.children] == ['mid', 'tail']
+    assert root.children[0].children == []
+
+
+def test_build_tree_node_budget():
+    root, truncated = build_tree(sample_tree(), max_nodes=2)
+    assert truncated
+    assert len(root.children) == 1
+
+
+def test_build_tree_should_descend_skips_branch():
+    root, _ = build_tree(sample_tree(), should_descend=lambda node: node.name != 'mid')
+    assert root.children[0].name == 'mid'
+    assert root.children[0].children == []
+
+
+def test_build_tree_cancel_raises():
+    def cancel():
+        return True
+
+    with pytest.raises(UiaCancelled):
+        build_tree(sample_tree(), should_cancel=cancel)
+
+
+def test_build_tree_progress_called():
+    seen = []
+    build_tree(sample_tree(), on_progress=seen.append)
+    assert all(isinstance(x, int) for x in seen)
+
+
+def test_progress_stride_is_sane():
+    assert 32 <= PROGRESS_STRIDE <= 1024
+
+
+def test_node_iter_descendants_and_label():
+    root, _ = build_tree(sample_tree())
+    names = [n.label for n in root.iter_descendants()]
+    assert names == ['mid', 'a', 'b', 'tail']
+    assert Node(name='').label == ''
+    assert Node(class_name='K').label == 'K'
+
+
+def test_metrics_split_enumerate_and_read():
+    metrics = Metrics()
+    build_tree(sample_tree(), metrics=metrics)
+    assert metrics.count('nodes') == 5
+    assert metrics.ms('read') >= 0
+    assert metrics.ms('enumerate') >= 0
+    assert 'ms' in metrics.report()
+
+
+# ---------------------------------------------------------------- 异常
+
+
+def test_classify_maps_hresults():
+    class COMError(Exception):
+        def __init__(self, hresult):
+            super().__init__('boom')
+            self.hresult = hresult
+
+    assert isinstance(classify(COMError(0x80040201)), UiaStale)
+    assert isinstance(classify(COMError(0x80040204)), UiaPatternUnsupported)
+    assert isinstance(classify(COMError(0x800706BA)), UiaTargetGone)
+    # 有符号 hresult 也要能认
+    signed = 0x80040201 - 0x100000000
+    assert isinstance(classify(COMError(signed)), UiaStale)
+
+
+def test_classify_passthrough_and_plain_error():
+    already = UiaStale('早就是本层异常')
+    assert classify(already) is already
+    plain = classify(ValueError('没 hresult'))
+    assert plain.hresult is None
+
+
+def test_error_message_carries_op_and_hresult():
+    class COMError(Exception):
+        hresult = 0x80040201
+
+    err = classify(COMError(), op='find_all', detail='目标窗口')
+    assert 'find_all' in str(err)
+    assert '0x80040201' in str(err)
+
+
+# ---------------------------------------------------------------- NULL 指针语义
+
+
+def test_is_null_pointer_recognises_comtypes_quirk():
+    from spycore.uiapp.errors import is_null_pointer
+
+    assert is_null_pointer(ValueError('NULL COM pointer access'))
+    assert not is_null_pointer(ValueError('别的问题'))
+
+
+class FakeRuntime:
+    true_condition = object()
+    cache_request = object()
+
+    def property_condition(self, pid, value):
+        return object()
+
+    def and_condition(self, *conditions):
+        return object()
+
+
+class NullRaw:
+    """模拟 WinForms：FindFirst 没命中就抛 NULL 指针，而不是返回 None。"""
+
+    def FindFirst(self, scope, cond):
+        raise ValueError('NULL COM pointer access')
+
+    def FindFirstBuildCache(self, scope, cond, cache):
+        raise ValueError('NULL COM pointer access')
+
+    def FindAll(self, scope, cond):
+        raise ValueError('NULL COM pointer access')
+
+    def FindAllBuildCache(self, scope, cond, cache):
+        raise ValueError('NULL COM pointer access')
+
+    def GetCurrentPattern(self, pid):
+        raise ValueError('NULL COM pointer access')
+
+
+def test_find_first_null_becomes_none():
+    from spycore.uiapp.element import Element
+
+    element = Element(FakeRuntime(), NullRaw(), cached=False)
+    assert element.find_first(name='不存在') is None
+    assert element.find_first(name='不存在', cached=True) is None
+
+
+def test_find_all_null_becomes_empty():
+    from spycore.uiapp.element import Element
+
+    element = Element(FakeRuntime(), NullRaw(), cached=False)
+    assert element.find_all(name='不存在') == []
+    assert element.find_all(name='不存在', cached=False) == []
+
+
+def test_pattern_null_becomes_none():
+    from spycore.uiapp.element import Element
+
+    element = Element(FakeRuntime(), NullRaw(), cached=False)
+    assert element.pattern(10000) is None
+
+
+# ---------------------------------------------------------------- 崩溃哨兵
+
+
+def _nodes():
+    return [Node(name='a', depth=1), Node(name='b', depth=2),
+            Node(name='c', depth=2), Node(name='d', depth=3)]
+
+
+def test_process_guard_raises_with_last_stop():
+    from spycore.uiapp.errors import UiaTargetGone
+    from spycore.uiapi.guard import ProcessGuard
+
+    alive = [True, False]
+    guard = ProcessGuard(1234, every=2, is_alive=lambda pid: alive.pop(0) if alive else False)
+    with pytest.raises(UiaTargetGone) as info:
+        for node in _nodes():
+            guard.check(node)
+    message = str(info.value)
+    assert '第 4 个节点' in message
+    assert 'depth=3' in message
+
+
+def test_process_guard_silent_while_alive():
+    from spycore.uiapi.guard import ProcessGuard
+
+    guard = ProcessGuard(1, every=2, is_alive=lambda pid: True)
+    for node in _nodes():
+        guard.check(node)
+    assert guard.count == 4
+

@@ -1,0 +1,539 @@
+"""元素对象：实时值与缓存值共用一种类型。
+
+两种取数模式，靠 ``cached`` 开关区分，属性名完全一致：
+
+- ``cached=False``：每次读属性走一次跨进程 COM 调用。适合「只要一两个属性」的轻查询。
+- ``cached=True``：值来自 ``FindAllBuildCache`` 建好的缓存，读属性是纯内存。适合建树、导出、对账。
+
+**不要**用缓存模式去读未加入缓存请求的属性——那会直接抛异常，这是有意的：
+悄悄退化成实时读取，性能问题就会以「偶尔卡一下」的形式藏起来。
+"""
+
+from __future__ import annotations
+
+from .errors import UiaError, UiaPatternUnsupported, classify, is_null_pointer
+from .patterns import PATTERN_IDS, interface_name
+from .props import (PID_IS_CONTROL_ELEMENT, PID_NATIVE_WINDOW_HANDLE, PROPERTY_IDS,
+                    control_type_legacy_name, control_type_name, default_for, live_value,
+                    normalize)
+from .runtime import SCOPE_CHILDREN, SCOPE_DESCENDANTS, Runtime
+
+
+def _alive(raw):
+    """NULL 指针归一成 ``None``。
+
+    comtypes 在「没有子级 / 没有父 / 没有下一个兄弟」时交回的是**值为 NULL
+    的指针对象**，不是 ``None``：``raw is None`` 为假、``bool(raw)`` 为假。
+    老代码到处用 ``is not None`` 判空，结果是每个叶子都被当成有子级、每个
+    根都被当成有父。归一化只在这里做一次，调用方只认 ``None``。
+    """
+    if raw is None:
+        return None
+    try:
+        return raw if bool(raw) else None
+    except Exception:                        # noqa: BLE001  指针已失效
+        return None
+
+
+def _range_text(pattern) -> str:
+    """TextPattern 正文。``GetText(-1)`` 是「全文」，个别 provider 拒收该参数，
+    退回无参调用（老包就是这么调的）。"""
+    rng = pattern.DocumentRange
+    try:
+        got = rng.GetText(-1)
+    except TypeError:
+        got = rng.GetText()
+    return '' if got is None else str(got)
+
+
+def _clip(text: str, limit: int) -> str:
+    """超长截断：只在 ``limit > 0`` 时动手，结尾补省略号。"""
+    if limit and len(text) > limit:
+        return text[:limit] + '…'
+    return text
+
+
+def _not_cached(exc: BaseException) -> bool:
+    """provider 报「这项没进缓存」：E_INVALIDARG(0x80070057) / E_FAIL 同源。
+
+    只认这两个码。真·失效（UiaStale）和权限类错误必须继续往上抛 —— 把
+    「读不到」一律当成「没缓存、再问一次」，会把真故障藏起来。
+    """
+    code = getattr(exc, 'hresult', None)
+    if code is None:
+        args = getattr(exc, 'args', ())
+        code = args[0] if args and isinstance(args[0], int) else None
+    return code in (-2147024809, -2147467259)
+
+
+class Element:
+    """一个 UIA 元素的句柄。线程绑定：只在持有它的 COM 线程上使用。"""
+    __slots__ = ('_runtime', '_raw', '_cache', '_subtree_cached')
+
+    def __init__(self, runtime: Runtime, raw, *, cached: bool = False) -> None:
+        self._runtime = runtime
+        self._raw = raw
+        self._cache: dict[int, object] | None = {} if cached else None
+        # 本元素是否已在**子树级**缓存请求下刷过（见 refresh_subtree_cache）。
+        # 只有它为 True 时 children() 才敢走 GetCachedChildren —— 那是一
+        # 次本地结构展开，没有跨进程往返。
+        self._subtree_cached = False
+
+    # ---------------------------------------------------------------- 基础
+
+    @property
+    def raw(self):
+        """原始 IUIAutomationElement。只有确实需要调 Pattern 时才碰它。"""
+        return self._raw
+
+    @property
+    def is_cached(self) -> bool:
+        return self._cache is not None
+
+    def prime_subtree(self) -> list['Element'] | None:
+        """一次调用拿到直接子级，且**每个子级自带整棵子树**的缓存。
+
+        这是建树的主性能路径。逐层 ``FindAllBuildCache(Children)`` 是一层一
+        次跨进程往返，几千个节点就是几千次，这就是「生成控件数要十几秒」的
+        唯一真源；而缓存请求带上 ``TreeScope_Subtree`` 之后，一次调用回来的
+        每个子元素都把「自己的整棵子树」一并带在手上了 —— 之后的
+        ``GetCachedChildren()`` 全是本地结构展开，零往返。
+
+        ``BuildUpdatedCache`` 看起来更对路，但在 comtypes 下必抛
+        ``E_INVALIDARG``（同样的请求走 ``FindAllBuildCache`` 就正常），这条
+        路实测走不通，所以这里借一次 Find 来完成「给整棵子树装缓存」。
+
+        返回 ``None`` 表示 provider 不吃子树缓存（资源监视器会直接 E_FAIL），
+        调用方照旧逐层枚举 —— 这是优化不是正确性，拿不到就慢着走。
+        """
+        try:
+            array = self._raw.FindAllBuildCache(
+                SCOPE_CHILDREN, self._runtime.true_condition,
+                self._runtime.subtree_cache_request)
+        except Exception:                     # noqa: BLE001 - 失败退回慢路
+            return None
+        children = []
+        try:
+            count = array.Length
+        except Exception:                     # noqa: BLE001 - NULL 数组即无子级
+            count = 0
+        for i in range(count):
+            child = Element(self._runtime, array.GetElement(i), cached=True)
+            child._subtree_cached = True
+            children.append(child)
+        return children
+
+    def _cached_children(self) -> list['Element'] | None:
+        """``GetCachedChildren()`` 本地展开；结构没进缓存时返回 None。
+
+        子树缓存刷过（``_subtree_cached``）时，provider 已经把「这个元素有哪
+        些子级」一并交回来了，这里不再问它一次。叶子节点上 comtypes 会把
+        空数组变成 ValueError，那也是「确实没有子级」而不是失败 —— 只要
+        ``_subtree_cached`` 为真就按空处理，不退回慢路（叶子最多，退回去
+        等于白做优化）。
+        """
+        try:
+            array = self._raw.GetCachedChildren()
+            children = []
+            for i in range(array.Length):
+                child = Element(self._runtime, array.GetElement(i), cached=True)
+                child._subtree_cached = True
+                children.append(child)
+            return children
+        except Exception:                     # noqa: BLE001
+            # comtypes 把 NULL 数组（叶子节点）连 ``.Length`` 都不让碰，抛的是
+            # ``ValueError: NULL COM pointer access`` —— 和「结构没进缓存」在
+            # 这一层长得一模一样。区分靠 ``_subtree_cached``：刷过子树缓存就
+            # 说明结构在手里，抛错只能是叶子。
+            return [] if self._subtree_cached else None
+
+    def _get(self, pid: int):
+        if self._cache is not None:
+            if pid not in self._cache:
+                try:
+                    self._cache[pid] = normalize(pid, self._raw.GetCachedPropertyValue(pid))
+                except Exception as exc:      # noqa: BLE001 - 统一翻译后再抛
+                    if is_null_pointer(exc):  # provider 没给这项值，按空值记
+                        self._cache[pid] = default_for(pid)
+                    elif _not_cached(exc):
+                        # 子树缓存只装树上要用的那几项（TREE_PROPERTY_IDS），
+                        # 清单外的属性（help_text、accelerator_key…）没有缓存
+                        # 条目，provider 会回 E_INVALIDARG。这些值照样要能读，
+                        # 只是得现问一次；结果记进字典，第二次不再往返。
+                        self._cache[pid] = self._read_live(pid)
+                    else:
+                        raise classify(exc, op='get_cached', detail=f'pid={pid}') from exc
+            return self._cache[pid]
+        return self._read_live(pid)
+
+    def _read_live(self, pid: int):
+        """绕开缓存现问一次 provider。缓存未命中的那几项走这里。"""
+        try:
+            return normalize(pid, live_value(self._raw, pid))
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):
+                return default_for(pid)
+            raise classify(exc, op='get_live', detail=f'pid={pid}') from exc
+
+    # ---------------------------------------------------------------- 属性
+
+    @property
+    def name(self) -> str:
+        return self._get(PROPERTY_IDS['name'])
+
+    @property
+    def class_name(self) -> str:
+        return self._get(PROPERTY_IDS['class_name'])
+
+    @property
+    def automation_id(self) -> str:
+        return self._get(PROPERTY_IDS['automation_id'])
+
+    @property
+    def control_type(self) -> int:
+        return self._get(PROPERTY_IDS['control_type'])
+
+    @property
+    def control_type_name(self) -> str:
+        return control_type_name(self.control_type)
+
+    @property
+    def legacy_type_name(self) -> str:
+        """老库拼法 ``XxxControl``，只给「要写进文本」的地方用。
+
+        定位符、快照列、复核判定用的都是这个拼法；转换只在这里发生，
+        调用方不要自己拼 ``+ 'Control'``。
+        """
+        return control_type_legacy_name(self.control_type)
+
+    @property
+    def localized_control_type(self) -> str:
+        return self._get(PROPERTY_IDS['localized_control_type'])
+
+    @property
+    def rect(self) -> tuple[int, int, int, int] | None:
+        """屏幕坐标 ``(left, top, right, bottom)``。"""
+        return self._get(PROPERTY_IDS['rect'])
+
+    @property
+    def runtime_id(self) -> tuple[int, ...]:
+        return self._get(PROPERTY_IDS['runtime_id'])
+
+    @property
+    def process_id(self) -> int:
+        return self._get(PROPERTY_IDS['process_id'])
+
+    @property
+    def framework_id(self) -> str:
+        return self._get(PROPERTY_IDS['framework_id'])
+
+    @property
+    def is_enabled(self) -> bool:
+        return self._get(PROPERTY_IDS['is_enabled'])
+
+    @property
+    def is_offscreen(self) -> bool:
+        return self._get(PROPERTY_IDS['is_offscreen'])
+
+    @property
+    def has_focus(self) -> bool:
+        return self._get(PROPERTY_IDS['has_focus'])
+
+    @property
+    def is_keyboard_focusable(self) -> bool:
+        return self._get(PROPERTY_IDS['is_keyboard_focusable'])
+
+    @property
+    def help_text(self) -> str:
+        return self._get(PROPERTY_IDS['help_text'])
+
+    @property
+    def accelerator_key(self) -> str:
+        return self._get(PROPERTY_IDS['accelerator_key'])
+
+    @property
+    def access_key(self) -> str:
+        return self._get(PROPERTY_IDS['access_key'])
+
+    @property
+    def is_control_element(self) -> bool:
+        """是否算控件视图里的一个控件；读不到时按 True（宁可多算一个候选）。"""
+        try:
+            return bool(live_value(self._raw, PID_IS_CONTROL_ELEMENT))
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):
+                return True
+            raise classify(exc, op='get_live', detail='is_control_element') from exc
+
+    @property
+    def native_window_handle(self) -> int:
+        """HWND；不进缓存请求，始终现取一次（0 表示不是窗口级元素）。"""
+        try:
+            return int(live_value(self._raw, PID_NATIVE_WINDOW_HANDLE) or 0)
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):
+                return 0
+            raise classify(exc, op='get_live', detail='hwnd') from exc
+
+    # ---------------------------------------------------------------- 父链
+
+    def parent(self) -> 'Element | None':
+        """父元素（**原始视图**走法）。桌面根没有父，返回 None。
+
+        必须和 :meth:`raw_children` 同一个视图：控件视图会吞掉中间那层壳，
+        于是「祖先链」与「按 raw 建的树」层级对不上 —— 捕获时链认不到目标就
+        退回逐节点 live 重扫（实测 3.4s → 6s），复核时按树生成的 Depth 也
+        必然报「层级没对上」。
+
+        父链上溯每层一次跨进程调用，不比读属性便宜，别在循环里反复走。
+        """
+        try:
+            raw = self._runtime.raw_walker.GetParentElement(self._raw)
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):
+                return None
+            raise classify(exc, op='get_parent') from exc
+        raw = _alive(raw)
+        return None if raw is None else Element(self._runtime, raw)
+
+    # ---------------------------------------------------------------- 查找
+
+    def _condition(self, *, name=None, class_name=None, automation_id=None, control_type=None):
+        rt = self._runtime
+        build = []
+        if name is not None:
+            build.append(rt.property_condition(PROPERTY_IDS['name'], name))
+        if class_name is not None:
+            build.append(rt.property_condition(PROPERTY_IDS['class_name'], class_name))
+        if automation_id is not None:
+            build.append(rt.property_condition(PROPERTY_IDS['automation_id'], automation_id))
+        if control_type is not None:
+            build.append(rt.property_condition(PROPERTY_IDS['control_type'], control_type))
+        return rt.and_condition(*build) if build else rt.true_condition
+
+    def find_all(self, *, scope: int = SCOPE_DESCENDANTS, cached: bool = True, **kwargs) -> list['Element']:
+        """按属性条件批量查找。``cached=True`` 时一次带回 16 个属性。"""
+        cond = self._condition(**kwargs)
+        op = 'find_all_cached' if cached else 'find_all'
+        try:
+            if cached:
+                found = self._raw.FindAllBuildCache(scope, cond, self._runtime.cache_request)
+            else:
+                found = self._raw.FindAll(scope, cond)
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):          # comtypes 把「找不到」变成 ValueError
+                return []
+            raise classify(exc, op=op) from exc
+        return [Element(self._runtime, found.GetElement(i), cached=cached)
+                for i in range(found.Length)]
+
+    def find_first(self, *, scope: int = SCOPE_DESCENDANTS, cached: bool = False, **kwargs) -> 'Element | None':
+        """查第一个命中项。默认走实时路径，因为只要一个元素时缓存是纯亏。"""
+        cond = self._condition(**kwargs)
+        op = 'find_first_cached' if cached else 'find_first'
+        try:
+            if cached:
+                found = self._raw.FindFirstBuildCache(scope, cond, self._runtime.cache_request)
+            else:
+                found = self._raw.FindFirst(scope, cond)
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):          # WinForms 上没命中就走这条路
+                return None
+            raise classify(exc, op=op) from exc
+        raw = _alive(found)
+        return None if raw is None else Element(self._runtime, raw, cached=cached)
+
+    def pattern(self, pattern_id: int, interface=None, *, typed: bool = True):
+        """取一个 Pattern，拿不到就返回 None。
+
+        ``GetCurrentPattern`` 对不支持的 Pattern 会抛 NULL 指针（实测 EMC 的 TabItem
+        就是这样），这不是错误，是能力边界。需要强类型时传 ``interface``。
+
+        ``typed=True``（默认）时，对已知 Pattern 自动 ``QueryInterface`` 到强类型接口：
+        ``GetCurrentPattern`` 原本交回的是 ``POINTER(IUnknown)``，不 QI 就读
+        ``.Invoke`` / ``.CurrentCanMaximize`` 会抛 ``AttributeError``。拿不到强类型
+        （provider 只给裸接口）时退回裸接口，不因此报错。
+        """
+        try:
+            raw = self._raw.GetCurrentPattern(pattern_id)
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):
+                return None
+            raise classify(exc, op='get_pattern', detail=f'id={pattern_id}') from exc
+        if raw is None:
+            return None
+        if interface is None and typed:
+            interface = self._interface_for(pattern_id)
+        if interface is None:
+            return raw
+        try:
+            return raw.QueryInterface(interface)
+        except Exception:                     # noqa: BLE001  只给裸接口的 provider
+            return raw
+
+    def _interface_for(self, pattern_id: int):
+        """按 PatternId 到类型库里查强类型接口；查不到返回 None。"""
+        name = interface_name(pattern_id)
+        if not name:
+            return None
+        try:
+            module = self._runtime.module
+        except Exception:                     # noqa: BLE001  未绑定时不做强类型
+            return None
+        return getattr(module, name, None)
+
+    def children(self, *, cached: bool = False) -> list['Element']:
+        """直接子元素（控件视图）。
+
+        三条路，按代价从低到高选：
+
+        1. 子树缓存已就位 → ``GetCachedChildren()``，本地零往返，建树主路径；
+        2. 默认（``cached=False``）→ 控件视图 walker 兄弟走，与老包
+           ``GetChildren()`` 同一策略：``N+1`` 次轻调用。实测 3 个子级
+           3.2 ms，``FindAll`` 那条路 4.5 ms；
+        3. ``cached=True`` 且没有子树缓存 → ``FindAllBuildCache``：一次调用
+           就把每个子级的属性一起带回来。只有「子级成百上千、且随后要逐个
+           读属性」时它才划算（一次性把属性算完），小规模纯亏 1.3 ms。
+
+        要批量取属性请走 :meth:`prime_subtree` / ``descendants(cached=True)``，
+        不要靠这里碰运气。
+        """
+        if self._subtree_cached:
+            got = self._cached_children()
+            if got is not None:
+                return got
+            return self._walk_children()
+        if cached:
+            return self.find_all(scope=SCOPE_CHILDREN, cached=True)
+        return self._walk_children()
+
+    def _walk_children(self) -> list['Element']:
+        """控件视图 walker 逐个走兄弟。与 :meth:`raw_children` 对称，只换遍历器。"""
+        try:
+            raw = self._runtime.walker.GetFirstChildElement(self._raw)
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):
+                return []
+            raise classify(exc, op='get_children') from exc
+        out = []
+        while True:
+            raw = _alive(raw)
+            if raw is None:
+                return out
+            out.append(Element(self._runtime, raw))
+            try:
+                raw = self._runtime.walker.GetNextSiblingElement(raw)
+            except Exception as exc:          # noqa: BLE001
+                if is_null_pointer(exc):
+                    return out
+                raise classify(exc, op='get_sibling') from exc
+
+    def raw_children(self) -> list['Element']:
+        """直接子级，**raw 视图**（walker 逐个走），与建树看到的是同一棵树。
+
+        为什么不能拿 ``children()`` 顶替：``FindAll(Children)`` 与
+        ``FindAll(Descendants)`` 走的是**控件视图**，落在非控件元素下面的
+        控件对它们不存在。实测任务管理器：整树里明明有
+        ``AutomationId='apptab_tables'`` 的 Pane（walker 走到第 3 层），
+        但 ``FindAll(Descendants, AutomationId='apptab_tables')`` 返回 0 条 ——
+        于是「树上生成的定位符」在验证时必然搜不到，用户看到的就是
+        「验证功能坏了」。
+
+        建树用 raw 视图，定位符就必须用 raw 视图复核，否则生成与验证各看一棵
+        树。代价是每个兄弟一次往返（``N+1``），和捕获线程的口径一致。
+        注意用的是 :attr:`Runtime.raw_walker`（``RawViewWalker``），**不是**
+        ``walker``（控件视图）—— 控件视图少一层壳，``Depth`` 会整体错位。
+        """
+        try:
+            raw = self._runtime.raw_walker.GetFirstChildElement(self._raw)
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):
+                return []
+            raise classify(exc, op='get_raw_children') from exc
+        out = []
+        while True:
+            raw = _alive(raw)
+            if raw is None:
+                return out
+            out.append(Element(self._runtime, raw))
+            try:
+                raw = self._runtime.raw_walker.GetNextSiblingElement(raw)
+            except Exception as exc:          # noqa: BLE001
+                if is_null_pointer(exc):
+                    return out
+                raise classify(exc, op='get_raw_sibling') from exc
+
+    def descendants(self, *, cached: bool = True) -> list['Element']:
+        """全部后代，扁平列表。"""
+        return self.find_all(scope=SCOPE_DESCENDANTS, cached=cached)
+
+    def first_child(self) -> 'Element | None':
+        """第一个直接子元素；没有子级返回 None。
+
+        走 **raw 视图** walker 的 ``GetFirstChildElement``：只问一个，不枚举整批。
+        必须和 :meth:`raw_children`（建树）与 ``gcs.model._children``（重认）同一个
+        视图 —— 这三处口径一旦分叉，「有没有子级」的答案就和「子级是谁」对不上：
+        控件视图会把非控件壳层（任务管理器的 ``TmWindow``）连带吞掉，只看控件视图
+        会得到「没有子级」，而 raw 名册里明明有一层壳；那一行于是被
+        ``has_children is False`` 永久剪枝（``loaded=True``），树里再也补不回来。
+        """
+        try:
+            raw = self._runtime.raw_walker.GetFirstChildElement(self._raw)
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):
+                return None
+            raise classify(exc, op='get_first_child') from exc
+        raw = _alive(raw)
+        return None if raw is None else Element(self._runtime, raw)
+
+    # ---------------------------------------------------------------- 文本
+
+    def document_text(self, *, limit: int = 0) -> str:
+        """TextPattern 正文（``DocumentRange.GetText(-1)``）。
+
+        不支持 Text 模式就抛 :class:`UiaPatternUnsupported` —— 这里**不做**
+        「退回去读 Name」的猜测（Name 常常是标签），要兜底请用 :meth:`text`。
+        ``limit > 0`` 时按字符截断并补省略号。
+        """
+        pattern = self.pattern(PATTERN_IDS['Text'])
+        if pattern is None:
+            raise UiaPatternUnsupported('控件不支持 Text 模式', op='document_text')
+        return _clip(_range_text(pattern), limit)
+
+    def text(self, *, limit: int = 0) -> str:
+        """控件文本：Text 正文 → Value → Name，全落空返回空串。
+
+        顺序不是随手定的：编辑框的 ``Name`` 常是旁边的标签而不是内容，所以
+        ``Value`` 必须排在 ``Name`` 前面；文档类控件只有 Text 模式有正文。
+
+        「读到空」返回 ``''``，「读不到」（元素失效 / 越权）照常抛
+        :class:`UiaError` —— 两者混为一谈，上层就会把失效当成空值静默吞掉。
+        """
+        pattern = self.pattern(PATTERN_IDS['Text'])
+        if pattern is not None:
+            text = _range_text(pattern)
+            if text:
+                return _clip(text, limit)
+        pattern = self.pattern(PATTERN_IDS['Value'])
+        if pattern is not None:
+            try:
+                value = pattern.Value
+            except Exception as exc:          # noqa: BLE001
+                raise classify(exc, op='text', detail='value') from exc
+            if value:
+                return _clip(str(value), limit)
+        return _clip(self.name, limit)
+
+    # ---------------------------------------------------------------- 显示
+
+    def summary(self) -> str:
+        """一行摘要，日志与异常信息里用。"""
+        try:
+            label = self.name or self.automation_id or self.class_name
+            return f'<{self.control_type_name} {label!r} class={self.class_name!r}>'
+        except UiaError:
+            return '<元素已失效>'
+
+    def __repr__(self) -> str:
+        mode = 'cached' if self.is_cached else 'live'
+        return f'Element({mode}, {self.summary()})'
