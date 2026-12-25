@@ -147,7 +147,9 @@ from spycore.uiapp.errors import UiaError, UiaStale, UiaNotFound, UiaPatternUnsu
 
 ## 许可
 
-内部项目，暂不对外分发。
+Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
+
+可以商用、改、闭源再分发；再分发时保留许可与版权声明、标注改过的文件。许可**明示授予专利许可**（第 3 条），也**不授予商标权**（第 6 条）——别用 `spycore` 当你自己产品的名字。
 
 ## 版本
 
