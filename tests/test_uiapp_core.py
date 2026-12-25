@@ -603,3 +603,106 @@ def test_text_reads_value_pattern_via_current_value():
     el._subtree_cached = False
     el._tid = __import__('threading').get_ident()
     assert el.text() == 'hello'
+
+# ---------------------------------------------------------------- 0.2.7 缓存
+def _fake_el_with_patterns(get_pattern):
+    """造一个只带 pattern 相关槽的 Element 替身（不起 COM）。"""
+    import threading
+    import types
+
+    from spycore.uiapp.element import Element
+
+    class Raw:
+        calls = 0
+
+        def GetCurrentPattern(self, pid):
+            Raw.calls += 1
+            return get_pattern(pid)
+
+    el = Element.__new__(Element)
+    el._runtime = types.SimpleNamespace(module=None)
+    el._raw = Raw()
+    el._cache = None
+    el._subtree_cached = False
+    el._tid = threading.get_ident()
+    return el, Raw
+
+
+def test_pattern_repeat_hits_local_cache():
+    """同一个控件反复要同一个 Pattern，只该往 provider 跑一次。
+
+    真机依据：``GetCurrentPattern`` 一次约 0.13 ms（资源监视器），RPA 里
+    「动作/状态读」几乎都在重复要同一个 Pattern，重复往返是纯浪费。
+    """
+    class Pat:
+        CurrentValue = 'v'
+
+    el, Raw = _fake_el_with_patterns(lambda pid: Pat())
+    first = el.pattern(10002)
+    second = el.pattern(10002)
+    assert first is second
+    assert Raw.calls == 1
+
+
+def test_pattern_unsupported_is_cached_too():
+    """「不支持」也要记下来：记事本 Edit 对 TextPattern 每次必败，不该每次去撞。"""
+    el, Raw = _fake_el_with_patterns(lambda pid: None)
+    assert el.pattern(10014) is None
+    assert el.pattern(10014) is None
+    assert Raw.calls == 1
+
+
+def test_clear_patterns_forces_refetch():
+    """控件换了能力时 clear_patterns() 能作废缓存。"""
+    class Pat:
+        pass
+
+    el, Raw = _fake_el_with_patterns(lambda pid: Pat())
+    el.pattern(10002)
+    el.clear_patterns()
+    el.pattern(10002)
+    assert Raw.calls == 2
+
+
+def test_pattern_cache_survives_handmade_element_without_slot():
+    """手工 ``Element.__new__`` 的替身没设 ``_patterns``，pattern() 也不能炸。"""
+    import threading
+    import types
+
+    from spycore.uiapp.element import Element
+
+    class Raw:
+        def GetCurrentPattern(self, pid):
+            return None
+
+    el = Element.__new__(Element)
+    el._runtime = types.SimpleNamespace(module=None)
+    el._raw = Raw()
+    el._cache = None
+    el._subtree_cached = False
+    el._tid = threading.get_ident()
+    assert el.pattern(10002) is None
+
+
+def test_root_element_is_cached_per_runtime(monkeypatch):
+    """桌面根按 runtime 缓存：GetRootElement 每次 ~0.06 ms，热路径里是白花的。"""
+    import types
+
+    from spycore.uiapp import quick
+
+    calls = []
+
+    class FakeRuntime:
+        def __init__(self):
+            self.module = None
+
+        def root(self):
+            calls.append(1)
+            return object()
+
+    rt = FakeRuntime()
+    monkeypatch.setattr(quick, 'thread_runtime', lambda: rt)
+    a = quick.root_element()
+    b = quick.root_element()
+    assert a is b
+    assert len(calls) == 1

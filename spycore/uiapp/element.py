@@ -93,12 +93,18 @@ def _not_cached(exc: BaseException) -> bool:
 
 class Element:
     """一个 UIA 元素的句柄。线程绑定：只在持有它的 COM 线程上使用。"""
-    __slots__ = ('_runtime', '_raw', '_cache', '_subtree_cached', '_tid')
+    __slots__ = ('_runtime', '_raw', '_cache', '_subtree_cached', '_tid', '_patterns')
 
     def __init__(self, runtime: Runtime, raw, *, cached: bool = False) -> None:
         self._runtime = runtime
         self._raw = raw
         self._cache: dict[int, object] | None = {} if cached else None
+        # Pattern 对象按 (PatternId, typed, interface) 缓存：GetCurrentPattern 是一次
+        # 跨进程往返（约 0.13 ms），而同一个控件重复取同一个 Pattern 是常态
+        # （text()、动作、状态读都在反复要）。拿不到也缓存 None，免得每次都去撞
+        # 一次失败往返（记事本 Edit 的 TextPattern 就是每次必失败）。
+        # 控件能力变化（极罕见）时调 `clear_patterns()`。
+        self._patterns: dict | None = None
         # 本元素是否已在**子树级**缓存请求下刷过（见 refresh_subtree_cache）。
         # 只有它为 True 时 children() 才敢走 GetCachedChildren —— 那是一
         # 次本地结构展开，没有跨进程往返。
@@ -459,8 +465,32 @@ class Element:
         ``GetCurrentPattern`` 原本交回的是 ``POINTER(IUnknown)``，不 QI 就读
         ``.Invoke`` / ``.CurrentCanMaximize`` 会抛 ``AttributeError``。拿不到强类型
         （provider 只给裸接口）时退回裸接口，不因此报错。
+
+        结果按 ``(PatternId, typed, interface)`` 记在本元素上：同一个控件反复要同一个
+        Pattern 是常态（``text()``、动作、状态读都这样），而每次 ``GetCurrentPattern``
+        都是一次跨进程往返（~0.13 ms）。「不支持」也缓存（存 ``None``），免得每次都去
+        撞一次注定失败的往返。控件真的换了能力时调 :meth:`clear_patterns`。
         """
         self._guard_thread()
+        cache = getattr(self, '_patterns', None)
+        key = (pattern_id, typed, interface)
+        if cache is not None:
+            try:
+                return cache[key]
+            except KeyError:
+                pass
+        result = self._get_pattern(pattern_id, interface, typed)
+        if cache is None:
+            cache = self._patterns = {}
+        cache[key] = result
+        return result
+
+    def clear_patterns(self) -> None:
+        """丢掉本元素缓存下来的 Pattern（控件换了能力时用；平常不必调）。"""
+        self._patterns = None
+
+    def _get_pattern(self, pattern_id: int, interface, typed: bool):
+        """``pattern()`` 的未缓存实现。"""
         try:
             raw = self._raw.GetCurrentPattern(pattern_id)
         except Exception as exc:              # noqa: BLE001

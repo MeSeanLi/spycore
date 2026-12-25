@@ -31,9 +31,22 @@ def com_apartment():
 
 
 def root_element() -> Element:
-    """桌面根元素（当前线程，需在 :func:`com_apartment` 里用）。"""
+    """桌面根元素（当前线程，需在 :func:`com_apartment` 里用）。
+
+    桌面根是**进程内唯一且不变**的元素（除非 COM 套间变了），所以按 Runtime 记一份：
+    ``GetRootElement`` 每次 ~0.02 ms，热路径（每个操作都从桌面起搜）里这是白花的。
+    第一次返回的对象与之后返回的是同一个 ``Element``，别去改它的状态。
+    """
     rt = thread_runtime()
-    return Element(rt, rt.root(), cached=False)
+    cached = getattr(rt, '_root_element', None)
+    if cached is not None:
+        return cached
+    el = Element(rt, rt.root(), cached=False)
+    try:
+        rt._root_element = el
+    except Exception:                        # noqa: BLE001  某些 Runtime 变体不允许挂
+        pass
+    return el
 
 
 def warmup() -> bool:

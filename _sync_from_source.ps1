@@ -21,6 +21,7 @@ New-Item -ItemType Directory -Force -Path "$dst\pkg" | Out-Null
 Copy-Item "$src\pkg\README.md" "$dst\pkg\README.md" -Force
 Copy-Item "$src\pkg\examples\demo.py" "$dst\examples\demo.py" -Force
 Copy-Item "$src\bench\bench_ab.py" "$dst\bench\bench_ab.py" -Force
+Copy-Item "$src\bench\api_ab.py" "$dst\bench\api_ab.py" -Force
 
 Get-ChildItem "$dst\tests\*.py" -ErrorAction SilentlyContinue | Remove-Item -Force
 foreach ($t in $tests) {
@@ -41,3 +42,5 @@ $env:PYTHONPATH = $dst
 Push-Location $dst
 & 'D:\ControlCatcher\.venv\Scripts\python.exe' -m pytest tests -q --no-header -p no:cacheprovider
 Pop-Location
+
+

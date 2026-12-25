@@ -17,7 +17,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.6`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.7`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -25,10 +25,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.6/spycore-0.2.6-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.7/spycore-0.2.7-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.6-py3-none-any.whl
+pip install spycore-0.2.7-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -106,8 +106,38 @@ with com_apartment():                      # 建 COM 套间，退出自动还原
 | 连续 100 次属性读 | 15.9 ms | 15.9 ms | 1.00× |
 | 间隔 100 ms 的 10 次读 | 0.62 ms | 0.60 ms | 1.03× |
 
-**测量前提（硬约束，不满足则数字无意义）**：
+### 0.2.7 起：常用 API 逐个对表
 
+上面那张表是「整条用法链」的口径。要回答「**每个常用调用**到底谁快」，用 `bench/api_ab.py`：两栈各自独立进程、同目标窗口（资源监视器）、同迭代次数、3 轮取中位数。单次调用受 provider 影响大，**看比值不看绝对值**。
+
+| 场景 | spycore | uiautomation 2.0.29 | 新/老 |
+|---|---|---|---|
+| 取桌面 root | **0.0003 ms** | 0.0655 ms | **0.00×（缓存，约 200×）** |
+| 取 WindowPattern | **0.0004 ms** | 0.1366 ms | **0.00×（缓存，约 300×）** |
+| 读展开状态（ExpandCollapse） | **0.097 ms** | 0.251 ms | **0.39×** |
+| 读滚动位置（Scroll） | **0.208 ms** | 0.413 ms | **0.50×** |
+| 读勾选状态（Toggle） | **0.262 ms** | 0.630 ms | **0.42×** |
+| 读编辑框文本（记事本 Edit） | **0.264 ms** | 0.342 ms | **0.77×** |
+| 后代里按名找一个 | **39.4 ms** | 52.0 ms | **0.76×** |
+| 整树（含逐节点读属性） | **5.18 s / 4620 节点** | 8.05 s / 4590 节点 | **0.64×（每节点 1120 µs vs 1753 µs）** |
+| 桌面里按名找顶层窗口 | 6.35 ms | 6.00 ms | 1.06× |
+| 取窗口直接子级 | 3.31 ms | 3.46 ms | 0.96× |
+| 子级 + 读全部 name | 3.64 ms | 3.54 ms | 1.03× |
+| 子级里按 name 找一个 | 2.06 ms | 1.89 ms | 1.09× |
+| 单属性 name 实时读 | 0.132 ms | 0.129 ms | 1.02× |
+| 单属性 rect 实时读 | 0.124 ms | 0.112 ms | 1.10× |
+| 单属性 control_type 实时读 | 0.116 ms | 0.117 ms | 0.99× |
+| 16 个属性各读一次 | 2.06 ms | 1.82 ms | 1.13× |
+| 桌面子级名册（读 12 个 name） | 56.3 ms | 48.5 ms | 1.16× |
+
+怎么读这张表：
+
+- **我们赢的地方都是「少跑一趟 COM」**：桌面根与 Pattern 按元素缓存（老包每次都重新 `GetRootElement` / `GetCurrentPattern`），于是所有「读状态、做动作」的路径从 2 趟往返变 1 趟（上表三条 `pat_*` 就是同一个控件反复读状态，2.0×~2.7×）。文本走 Value 分支时同样只剩 1 趟。
+- **单属性实时读是 provider 地板，谁都超不过**：`raw.CurrentName` 本机就是 0.12 ms 量级，老包 0.129 / 我们 0.132，差值在噪声内。想快只有「别实时读」——用 `find_all(cached=True)` 或 `build_tree` 的缓存元素。
+- **`top_names` 那 1.16× 是自己在多干活**：`find_all(cached=True)` 会顺带把 22 个子级 × 16 个属性缓存回来（+10 ms），之后读属性是纯本地。只想要名册就传 `cached=False`：实测 45.4 ms vs 老包 46.4 ms，持平。
+- 整树那行两个栈的节点数不同（4620 vs 4590）是 provider 视图差异，**比的是 ms/节点**。
+
+**测量前提（硬约束，不满足则数字无意义）**：
 1. **机器空载**：先确认 `python.exe` 进程为 0、整机 CPU 稳定在低位；多任务并发跑时同一次调用会慢到 3 倍。
 2. **窗口状态固定**：同一个窗口的可见范围、滚动位置、树的展开程度不同，节点数会翻倍。实测同一个 demo 目标，一次 5552 节点 / 6877 ms（1.24 ms/节点），另一次 10091 节点 / 48641 ms（4.82 ms/节点），差 4 倍与代码无关。
 3. **比什么都要带节点数**：只给毫秒不给节点数的对比一律作废，优先看 ms/节点而不是总时长。
@@ -127,6 +157,15 @@ $env:PYTHONPATH='D:\ControlCatcher'; $env:PYTHONUTF8='1'
 .\.venv\Scripts\python.exe bench\bench_ab.py --stack new --window 资源监视器 --out n.json
 D:\DoubaoOut\venv-orig\Scripts\python.exe bench\bench_ab.py --stack old --window 资源监视器 --out o.json
 ```
+
+逐 API 对表（上面小节那张表的数据源，17 个场景）：
+
+```powershell
+.\.venv\Scripts\python.exe bench\api_ab.py --stack new --rounds 3 --out new.json
+D:\DoubaoOut\venv-orig\Scripts\python.exe bench\api_ab.py --stack old --rounds 3 --out old.json
+```
+
+两个坑都踩过了，脚本里已处理，自己写对标时注意：老包 `Control(...)` **构造时并不搜索**，必须 `Exists(0, 0)` 才算真干过活，否则会量出 0.002 ms 的假数；老包 `WalkControl` 在本机返回 0 个节点（空实现），整树只能按「递归 `GetChildren()` + 读 `Name`」这条它真正在用的路径比。
 
 **已知差异（不掩饰）**：单次枚举/单次属性读与老包互有胜负，比值落在 **0.89×~1.60×** 之间（同机同口径、独立第三方复跑：`S3 子级 1.14×`、`S5 单属性 1.04×`、`S6 连续 100 次 1.10×`、`S2 找窗口 1.22×`，自设场景里单属性读在任务管理器/Excel 上最差到 `1.50×~1.60×`）。拆到函数级后确认原因在 UIA 控件视图 provider 自己（`GetFirstChildElement` 2.4 ms/次、`GetNextSiblingElement` 1.03 ms/次，而本层的 `_alive()` / `Element()` 是 0.1~0.3 µs），不是本层开销。真正的价值在**批量**：建树快 1.7×~5.3×（记事本 1.7×、Excel 4.6×、任务管理器 5.3×、资源监视器 3.2×），节点越多差距越大。
 
@@ -179,6 +218,7 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+- `0.2.7`：按「常用 API 逐个对表」(`bench/api_ab.py`，17 个场景，两栈独立进程 × 3 轮中位) 逐项优化，赢的地方全部落在「少跑一趟 COM」：① `quick.root_element()` 按 Runtime 缓存桌面根，0.066 ms → **0.0003 ms**；② `Element.pattern()` 缓存 `(PatternId, typed, interface)` → Pattern 对象，并且**「不支持」也缓存**（记事本 Edit 对 TextPattern 每次必败，不该每次都去撞），`GetCurrentPattern` 0.137 ms → **0.0004 ms**；存量用法若遇到控件换能力，调新增的 `Element.clear_patterns()` 作废。③ 由此「状态读」从 2 趟往返降为 1 趟：展开状态 0.251→0.097 ms、滚动位置 0.413→0.208 ms、勾选状态 0.630→0.262 ms（老包对应值）；`text()` 0.342→0.264 ms。④ README 补 17 行逐 API 对表与「我们赢在哪、哪里注定追不上（单属性实时读是 provider 地板）」的结论。门禁 1165 passed / 29 skipped / 323 subtests，公开 API 巡游 FAIL 0。
 - `0.2.6`：仓库收进 `bench/api_tour.py`（公开 API 巡游，93 个符号真机跑一遍，当前 FAIL 0），改完代码先跑它再发版；README 补该脚本用法。
 - `0.2.5`：`pattern()` 把「值为 NULL 的指针对象」也当成「不支持该模式」（记事本 `Edit` 对 TextPattern 就是回 NULL 指针，原先漏出去后 `text()` 抛 `AttributeError: POINTER(IUnknown) has no attribute DocumentRange`）；`text()` 的 Value 分支改用 comtypes 真正的 getter `CurrentValue`（原先读 `pattern.Value` 100% 抛 `UiaError [text] value`）；`actions` 公开 `INVOKE/CLICK/EXPAND/SET_VALUE` 等现成动作常量与 `action()` 工厂，外部用户不再需要自己造动作类；README 补「模块一览」。
 - `0.2.4`：`find_all`/`find_first` 在 provider 拒绝缓存请求（`E_FAIL 0x80004005` / `E_INVALIDARG 0x80070057`）时**降级为实时查询**而不是抛 `UiaError`，元素 `is_cached=False`，并给一条「provider 拒绝了缓存请求」的 `RuntimeWarning`（每 runtime 一次）。实测资源监视器 `find_all(Descendants, cached=True)`：修前抛错，修后 5800 节点正常返回、只提醒一次。
