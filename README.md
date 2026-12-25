@@ -17,23 +17,23 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.0`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。
->
-> `0.2.0` 相对 `0.1.0`：新增 `el.text()` / `el.document_text()`、`uiapp.wait`（`wait_until` / `wait_exists` / `wait_gone`）、`uiapp.window`（置前 / 显示 / 最小化 / 取矩形 / 投递关闭）、`actions` 的成品动作（`select` / `toggle` / `expand` / `collapse` / `set_value` / `get_value` / `close_window`）；修正 `PatternId` 表里 `ScrollItem`（10009→10017）与 `Window`（10016→10009）对调的错误，并补出 34 条全量表 `ALL_PATTERN_IDS` 供反查。
+> 状态：`0.2.1`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
-**当前未上传 PyPI**，只能从轮子或源码树装：
+**当前未上传 PyPI**，从 Release 里的轮子装：
 
 ```powershell
-# 从轮子装（离线可用；comtypes 需先装好或联网）
-pip install D:\ControlCatcher\dist_pkg\spycore-0.2.0-py3-none-any.whl
+# 直接装 GitHub Release 上的轮子
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.1/spycore-0.2.1-py3-none-any.whl
 
-# 或从源码树装（本仓库同时是产品仓库，会连 gcs/tests 一起落在盘上，但只安装 spycore 包）
-pip install -e D:\ControlCatcher
+# 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
+pip install spycore-0.2.1-py3-none-any.whl
 ```
 
-要求：Windows 10/11、Python ≥ 3.10、`comtypes ≥ 1.4`。注意 Python 3.14 的 venv 默认不带 `setuptools`，从源码树装/打轮子请用另有 setuptools 的解释器（本仓库用 `.venv-build`）。
+从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
+
+要求：Windows 10/11、Python ≥ 3.10、`comtypes ≥ 1.4`、`psutil ≥ 5.9`。注意 Python 3.14 的 venv 默认不带 `setuptools`，从源码装/打轮子请用另有 setuptools 的解释器。
 
 ## 30 秒上手
 
