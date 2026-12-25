@@ -17,7 +17,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.4`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.5`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -25,10 +25,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.4/spycore-0.2.4-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.5/spycore-0.2.5-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.4-py3-none-any.whl
+pip install spycore-0.2.5-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -65,11 +65,31 @@ with com_apartment():                      # 建 COM 套间，退出自动还原
 | 建整棵树 | `uiapi.walk.build_tree(el, max_depth=, max_nodes=, should_descend=, on_node=, cached=True)` |
 | 读属性 | `el.name / rect / automation_id / class_name / control_type / is_enabled / is_offscreen / runtime_id`，或底层 `props.live_value(raw, pid)` |
 | 读文本 | `el.text()`（Text 正文 → Value → Name）、`el.document_text()`（只要 Text 正文，没有就抛 `UiaPatternUnsupported`） |
-| 动作（通用） | `uiapp.actions.apply(el, action)`，动作对象来自产品侧声明表；`can_apply(el, action)` 只问不动 |
+| 动作（通用） | `uiapp.actions.apply(el, action)`；动作对象可以直接用现成常量 `actions.INVOKE / CLICK / DOUBLE_CLICK / RIGHT_CLICK / SET_FOCUS / EXISTS / EXPAND / COLLAPSE / TOGGLE / SELECT / SET_VALUE`，或用 `actions.action(name, pattern=, member=, args=)` 自造。`can_apply(el, action)` 只问不动（界面灰按钮用） |
 | 动作（成品） | `actions.select / toggle / expand / collapse / set_value(el, 'x') / get_value / close_window`，另有 `is_selected / toggle_state / expand_state` |
 | 等待 | `uiapp.wait.wait_until(pred, timeout=5)`、`wait_exists(el)`、`wait_gone(el)`；等不到抛 `UiaTimeout` |
 | 窗口控制 | `uiapp.window.foreground / show / minimize / maximize / rect / title / close`，参数可以是 `Element` 或 `int` 句柄 |
 | 长任务放线程 | `uiapp.worker.UiaWorker`、`com_runtime.ComWorker`、`live_access.live_worker()` |
+
+模块一览（`spycore.uiapp` 下，全是无状态函数或 `Element` 方法，没有继承体系）：
+
+| 模块 | 管什么 |
+|---|---|
+| `element` | `Element` 本体：属性、children/find、pattern、text、prime_subtree |
+| `quick` | COM 套间、桌面根、顶层窗口名册、`warmup()` |
+| `actions` | 动作分派（`apply`/`can_apply`）+ 现成动作常量 + `SetValue/Select/Toggle/Expand` 成品函数 |
+| `locator` | 定位计划：`parse([('WindowControl', {'Name': 'x'}), ('Edit', {'searchDepth': 99})])` → `find_one/find_all/walk/diagnose`，参数名用老包风格驼峰（`Name`/`SubName`/`RegexName`/`foundIndex`/`Depth`/`searchDepth`） |
+| `wait` | `wait_until / wait_exists / wait_gone`，等不到抛 `UiaTimeout` |
+| `window` | 窗口级动作：`foreground / show / minimize / maximize / rect / title / close / hwnd_of` |
+| `input` | 坐标与按键注入：`click / click_center / move_to / send_text / send_keys / send_vk`，`normalize(x, y)` 做 DPI 归一 |
+| `props` | 16 个属性的 id 表、实时读 `live_value`、口径归一 `normalize`、缓存请求构造 `build_tree_cache_request` |
+| `patterns` | PatternId ↔ 名字 ↔ comtypes 接口名 |
+| `screen` | 虚拟屏边界、点命中判定、线程 DPI 感知的 pin/restore（`pin` 返回 token，`restore(token)` 还原） |
+| `errors` | 异常族：`UiaStale / UiaTargetGone / UiaAccessDenied / UiaNotFound / UiaTimeout / UiaPatternUnsupported / UiaCancelled / UiaWrongThread`，都继承 `UiaError` |
+
+> 判定「控件不支持」时抛 `UiaPatternUnsupported` / `ActionUnsupported`，**不是**返回 `None`。返回 `None` 只表示「没找到」（`pattern()`、`find_first()`）。
+> 记事本的 `Edit` 就没有 TextPattern：`document_text()` 会抛 `UiaPatternUnsupported`，`text()` 会退到 Value/Name —— 这是设计，不是缺陷。
+
 
 ## 性能：库级对照（uiautomation 2.0.29）
 
@@ -153,6 +173,7 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+- `0.2.5`：`pattern()` 把「值为 NULL 的指针对象」也当成「不支持该模式」（记事本 `Edit` 对 TextPattern 就是回 NULL 指针，原先漏出去后 `text()` 抛 `AttributeError: POINTER(IUnknown) has no attribute DocumentRange`）；`text()` 的 Value 分支改用 comtypes 真正的 getter `CurrentValue`（原先读 `pattern.Value` 100% 抛 `UiaError [text] value`）；`actions` 公开 `INVOKE/CLICK/EXPAND/SET_VALUE` 等现成动作常量与 `action()` 工厂，外部用户不再需要自己造动作类；README 补「模块一览」。
 - `0.2.4`：`find_all`/`find_first` 在 provider 拒绝缓存请求（`E_FAIL 0x80004005` / `E_INVALIDARG 0x80070057`）时**降级为实时查询**而不是抛 `UiaError`，元素 `is_cached=False`，并给一条「provider 拒绝了缓存请求」的 `RuntimeWarning`（每 runtime 一次）。实测资源监视器 `find_all(Descendants, cached=True)`：修前抛错，修后 5800 节点正常返回、只提醒一次。
 - `0.2.3`：`Element` 加**线程护栏**——创建时记线程，跨线程使用首次给 `RuntimeWarning`（每个 runtime 一次），设 `SPYCORE_STRICT_THREAD=1` 改抛 `UiaWrongThread`（新增异常，已进 `spycore.uiapp.__all__`）；护栏立在 `raw`/`_read_live`/`prime_subtree`/`_condition`/`pattern`/`children`/`raw_children`/`document_text`/`text` 九个入口。真机同线程读 0.118 ms/次，护栏不在热路上。
 - `0.2.2`：关窗/杀进程后的 `E_ACCESSDENIED` 不再一律报 `UiaAccessDenied`——出错路径补一次反向探测（读同一元素的 ProcessId），读不到就判 **`UiaStale`**；真 UIPI 拦截仍是 `UiaAccessDenied`。`name`/`rect`/`children()`/`find_first` 四条路径均真机实测覆盖，单属性读 A/B 仍为老包 1.05×。

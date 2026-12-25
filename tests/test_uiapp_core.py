@@ -536,3 +536,70 @@ def test_find_first_falls_back_when_provider_rejects_cache():
         hit = el.find_first(name='x', cached=True)
     assert hit is not None and hit.raw == 'raw-x' and not hit.is_cached
     assert [w for w in caught if '拒绝' in str(w.message)], caught
+
+
+def test_pattern_null_pointer_counts_as_unsupported():
+    """provider 交回值为 NULL 的指针对象时，pattern() 必须回 None 而不是漏出去。
+
+    真机对应：记事本的 Edit 对 TextPattern(10014) 就回 NULL 指针，
+    漏出去后在 text() 里变成 AttributeError: 'POINTER(IUnknown)' has no attribute 'DocumentRange'。
+    """
+    import types
+
+    from spycore.uiapp.element import Element
+
+    class NullPointer:
+        """comtypes 的 NULL 指针：不是 None，但 bool() 为假。"""
+
+        def __bool__(self):
+            return False
+
+    class Raw:
+        def GetCurrentPattern(self, _pid):
+            return NullPointer()
+
+    el = Element.__new__(Element)
+    el._runtime = types.SimpleNamespace(module=None)
+    el._raw = Raw()
+    el._cache = None
+    el._subtree_cached = False
+    el._tid = __import__('threading').get_ident()
+    assert el.pattern(10014) is None
+
+
+def test_actions_public_constants_are_usable_duck_types():
+    """外部用户要能直接拿现成动作对象，不必自己造类。"""
+    from spycore.uiapp import actions as A
+
+    for mark in (A.INVOKE, A.CLICK, A.EXPAND, A.SET_VALUE):
+        assert isinstance(mark.name, str) and mark.name
+    assert A.action('X', pattern='Invoke', member='Invoke', args=[1]).args == (1,)
+    # 元素级动作不需要 pattern，能在没有真控件时判 True
+    assert A.can_apply(object(), A.CLICK) is True
+
+
+def test_text_reads_value_pattern_via_current_value():
+    """comtypes 的 ValuePattern getter 叫 CurrentValue，不叫 Value。
+
+    真机对应：记事本 Edit 的 text() 在 0.2.4 会抛 UiaError [text] value，
+    根因就是直接读 ``pattern.Value`` —— 该属性在 comtypes 里根本不存在。
+    """
+    import types
+
+    from spycore.uiapp.element import Element
+
+    class FakeValue:
+        def CurrentValue(self):
+            return 'hello'
+
+    class Raw:
+        def GetCurrentPattern(self, pid):
+            return FakeValue() if pid == 10002 else None
+
+    el = Element.__new__(Element)
+    el._runtime = types.SimpleNamespace(module=None)
+    el._raw = Raw()
+    el._cache = None
+    el._subtree_cached = False
+    el._tid = __import__('threading').get_ident()
+    assert el.text() == 'hello'

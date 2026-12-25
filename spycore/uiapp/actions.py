@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+from collections import namedtuple
+
 from . import input as _input
 from .patterns import PATTERN_IDS
 
@@ -115,6 +117,32 @@ def _property(element, pid):
     from .props import live_value
     return live_value(element.raw, int(pid))
 
+
+# ------------------------------------------------------------------ 动作对象
+
+#: 动作对象只按鸭子类型取这四个属性，宿主应用（gcs 的 ``detail.ACTIONS``）
+#: 用自己的类也能直接进来；``spycore`` 这边给一个等价的最小实现，省得
+#: 外部用户为了 ``apply`` 一句还得自己造类。
+Action = namedtuple('Action', ('name', 'pattern', 'member', 'args'), defaults=(None, None, ()))
+
+
+def action(name: str, pattern: str | None = None, member: str | None = None,
+           args: tuple = ()) -> Action:
+    """造一个动作对象。``pattern``/``member`` 为空时按元素级动作分派。"""
+    return Action(name, pattern, member, tuple(args))
+
+
+INVOKE = Action('Invoke', 'Invoke', 'Invoke')
+CLICK = Action('Click')
+DOUBLE_CLICK = Action('DoubleClick')
+RIGHT_CLICK = Action('RightClick')
+SET_FOCUS = Action('SetFocus')
+EXISTS = Action('Exists')
+EXPAND = Action('Expand', 'ExpandCollapse', 'Expand')
+COLLAPSE = Action('Collapse', 'ExpandCollapse', 'Collapse')
+TOGGLE = Action('Toggle', 'Toggle', 'Toggle')
+SELECT = Action('Select', 'SelectionItem', 'Select')
+SET_VALUE = Action('SetValue', 'Value', 'SetValue')
 
 # ------------------------------------------------------------------ 动作分派
 

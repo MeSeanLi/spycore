@@ -55,6 +55,22 @@ def _range_text(pattern) -> str:
     return '' if got is None else str(got)
 
 
+def _value_of(pattern) -> str:
+    """ValuePattern 的当前值。
+
+    comtypes 把 ``[propget] Value`` 也叫 **``CurrentValue``**（跟 ``Current*``
+    一批访问器同名），直接读 ``pattern.Value`` 在任何 provider 上都是
+    ``AttributeError: Value None``。两种命名都试，谁在就用谁。
+    """
+    for member in ('CurrentValue', 'Value'):
+        getter = getattr(pattern, member, None)
+        if getter is None:
+            continue
+        got = getter() if callable(getter) else getter
+        return '' if got is None else str(got)
+    raise AttributeError('ValuePattern 既没有 CurrentValue 也没有 Value')
+
+
 def _clip(text: str, limit: int) -> str:
     """超长截断：只在 ``limit > 0`` 时动手，结尾补省略号。"""
     if limit and len(text) > limit:
@@ -451,6 +467,11 @@ class Element:
             if is_null_pointer(exc):
                 return None
             raise self._translate(exc, 'get_pattern', detail=f'id={pattern_id}') from exc
+        # 不支持该 Pattern 的 provider 有两种「没有」：抛 NULL 指针异常，或者
+        # 干脆交回一个**值为 NULL 的指针对象**（记事本的 Edit 对 TextPattern
+        # 就是这样）。后者不归一成 None，后面读 .DocumentRange 就变成一行
+        # 看不懂的 AttributeError: 'POINTER(IUnknown)' has no attribute ...
+        raw = _alive(raw)
         if raw is None:
             return None
         if interface is None and typed:
@@ -612,7 +633,7 @@ class Element:
         pattern = self.pattern(PATTERN_IDS['Value'])
         if pattern is not None:
             try:
-                value = pattern.Value
+                value = _value_of(pattern)
             except Exception as exc:          # noqa: BLE001
                 raise self._translate(exc, 'text', detail='value') from exc
             if value:
