@@ -17,7 +17,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.3`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.4`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -25,10 +25,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.3/spycore-0.2.3-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.4/spycore-0.2.4-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.3-py3-none-any.whl
+pip install spycore-0.2.4-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -104,7 +104,7 @@ D:\DoubaoOut\venv-orig\Scripts\python.exe bench\bench_ab.py --stack old --window
 
 **已知差异（不掩饰）**：单次枚举/单次属性读与老包互有胜负，比值落在 **0.89×~1.60×** 之间（同机同口径、独立第三方复跑：`S3 子级 1.14×`、`S5 单属性 1.04×`、`S6 连续 100 次 1.10×`、`S2 找窗口 1.22×`，自设场景里单属性读在任务管理器/Excel 上最差到 `1.50×~1.60×`）。拆到函数级后确认原因在 UIA 控件视图 provider 自己（`GetFirstChildElement` 2.4 ms/次、`GetNextSiblingElement` 1.03 ms/次，而本层的 `_alive()` / `Element()` 是 0.1~0.3 µs），不是本层开销。真正的价值在**批量**：建树快 1.7×~5.3×（记事本 1.7×、Excel 4.6×、任务管理器 5.3×、资源监视器 3.2×），节点越多差距越大。
 
-**缓存口径别混**：`build_tree` 默认只缓存 7 个建树必需属性（`props.TREE_PROPERTY_IDS`）；`find_all(cached=True)` 缓存的是 16 个（`props.PROPERTY_IDS`）。用缓存元素读未进请求的属性会抛异常，这是有意的。
+**缓存口径别混**：`build_tree` 默认只缓存 7 个建树必需属性（`props.TREE_PROPERTY_IDS`）；`find_all(cached=True)` 缓存的是 16 个（`props.PROPERTY_IDS`）。用缓存元素读未进请求的属性会抛异常，这是有意的。反过来，**provider 整类拒绝缓存请求**时（实测资源监视器对 `Descendants + subtree cache` 回 `E_FAIL`）`find_all(cached=True)` 不会再抛 `UiaError`：它退回不带缓存的 `FindAll`，元素按实时模式返回（`is_cached=False`），并给一条 `RuntimeWarning`（每个 runtime 一次），提示你显式传 `cached=False` 可以省掉这次白跑。
 
 **底层取值不做归一**：`props.live_value(raw, pid)` 原样返回 COM 类型（矩形是 `wintypes.RECT`、布尔是 `0/1`、没有 HWND 时是 `None` 而老包给 `0`）。要归一后的值用 `Element` 的属性，两套口径不要混用。
 
@@ -153,6 +153,7 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+- `0.2.4`：`find_all`/`find_first` 在 provider 拒绝缓存请求（`E_FAIL 0x80004005` / `E_INVALIDARG 0x80070057`）时**降级为实时查询**而不是抛 `UiaError`，元素 `is_cached=False`，并给一条「provider 拒绝了缓存请求」的 `RuntimeWarning`（每 runtime 一次）。实测资源监视器 `find_all(Descendants, cached=True)`：修前抛错，修后 5800 节点正常返回、只提醒一次。
 - `0.2.3`：`Element` 加**线程护栏**——创建时记线程，跨线程使用首次给 `RuntimeWarning`（每个 runtime 一次），设 `SPYCORE_STRICT_THREAD=1` 改抛 `UiaWrongThread`（新增异常，已进 `spycore.uiapp.__all__`）；护栏立在 `raw`/`_read_live`/`prime_subtree`/`_condition`/`pattern`/`children`/`raw_children`/`document_text`/`text` 九个入口。真机同线程读 0.118 ms/次，护栏不在热路上。
 - `0.2.2`：关窗/杀进程后的 `E_ACCESSDENIED` 不再一律报 `UiaAccessDenied`——出错路径补一次反向探测（读同一元素的 ProcessId），读不到就判 **`UiaStale`**；真 UIPI 拦截仍是 `UiaAccessDenied`。`name`/`rect`/`children()`/`find_first` 四条路径均真机实测覆盖，单属性读 A/B 仍为老包 1.05×。
 - `0.2.1`：`Element.pattern()` 默认把 `GetCurrentPattern` 交回的裸 `POINTER(IUnknown)` **QI 到强类型接口**（`IUIAutomationWindowPattern` 等，`typed=False` 可关）——0.1.0 的成品动作全栽在 `AttributeError` 上就是这一步；`Requires-Dist` 补 `psutil>=5.9`（`session.tree(crash_watch>0)` 依赖它）；`Runtime.bind()` 首次绑定加锁；新增 `quick.warmup()`；`bench` 属性标签按权威 `PropertyId` 逐条订正。

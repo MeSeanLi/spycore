@@ -380,33 +380,55 @@ class Element:
         return rt.and_condition(*build) if build else rt.true_condition
 
     def find_all(self, *, scope: int = SCOPE_DESCENDANTS, cached: bool = True, **kwargs) -> list['Element']:
-        """按属性条件批量查找。``cached=True`` 时一次带回 16 个属性。"""
+        """按属性条件批量查找。``cached=True`` 时一次带回 16 个属性。
+
+        provider 可能**整类拒绝**带缓存请求的 Find（实测资源监视器对
+        ``Descendants + subtree cache`` 直接回 ``E_FAIL 0x80004005``）。这时
+        退回不带缓存的 ``FindAll``，元素按实时模式返回，并给一条
+        ``RuntimeWarning``（每 runtime 一次）——降级要能被看见，不能装成正常。
+        """
         cond = self._condition(**kwargs)
         op = 'find_all_cached' if cached else 'find_all'
         try:
-            if cached:
-                found = self._raw.FindAllBuildCache(scope, cond, self._runtime.cache_request)
-            else:
-                found = self._raw.FindAll(scope, cond)
+            found = (self._raw.FindAllBuildCache(scope, cond, self._runtime.cache_request)
+                     if cached else self._raw.FindAll(scope, cond))
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):          # comtypes 把「找不到」变成 ValueError
                 return []
+            if cached and _not_cached(exc):
+                self._warn_cache_rejected('find_all', exc)
+                return self.find_all(scope=scope, cached=False, **kwargs)
             raise self._translate(exc, op) from exc
         return [Element(self._runtime, found.GetElement(i), cached=cached)
                 for i in range(found.Length)]
+
+    def _warn_cache_rejected(self, op: str, exc: BaseException) -> None:
+        """缓存请求被 provider 拒绝：退化成实时读，但要留一条可查的痕迹。"""
+        runtime = self._runtime
+        if getattr(runtime, '_cache_warned', False):
+            return
+        try:
+            runtime._cache_warned = True
+        except Exception:                     # noqa: BLE001 - 拿不到就每次提醒
+            pass
+        code = getattr(exc, 'hresult', None)
+        warnings.warn(f'{op}: provider 拒绝了缓存请求（hresult={code}），'
+                      '本次降级为实时读，元素不带缓存；要固定走实时请显式传 cached=False。',
+                      RuntimeWarning, stacklevel=4)
 
     def find_first(self, *, scope: int = SCOPE_DESCENDANTS, cached: bool = False, **kwargs) -> 'Element | None':
         """查第一个命中项。默认走实时路径，因为只要一个元素时缓存是纯亏。"""
         cond = self._condition(**kwargs)
         op = 'find_first_cached' if cached else 'find_first'
         try:
-            if cached:
-                found = self._raw.FindFirstBuildCache(scope, cond, self._runtime.cache_request)
-            else:
-                found = self._raw.FindFirst(scope, cond)
+            found = (self._raw.FindFirstBuildCache(scope, cond, self._runtime.cache_request)
+                     if cached else self._raw.FindFirst(scope, cond))
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):          # WinForms 上没命中就走这条路
                 return None
+            if cached and _not_cached(exc):
+                self._warn_cache_rejected('find_first', exc)
+                return self.find_first(scope=scope, cached=False, **kwargs)
             raise self._translate(exc, op) from exc
         raw = _alive(found)
         return None if raw is None else Element(self._runtime, raw, cached=cached)

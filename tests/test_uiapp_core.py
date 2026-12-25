@@ -464,3 +464,75 @@ def test_cross_thread_strict_mode_raises():
     exc, warns = _cross_thread_call(el, strict=True)
     assert isinstance(exc, UiaWrongThread), exc
     assert not [w for w in warns if '非创建线程' in w], warns
+
+# ---------------------------------------------------------------- 缓存请求被拒绝时的降级
+
+
+def test_find_all_falls_back_when_provider_rejects_cache():
+    import types
+    import warnings
+
+    from spycore.uiapp.element import Element
+
+    class COMError(Exception):
+        hresult = -2147467259          # E_FAIL
+
+    class Found:
+        Length = 2
+
+        @staticmethod
+        def GetElement(i):
+            return f'raw{i}'
+
+    class Raw:
+        def FindAllBuildCache(self, *_args):
+            raise COMError('nope')
+
+        def FindAll(self, *_args):
+            return Found()
+
+    el = Element.__new__(Element)
+    el._runtime = types.SimpleNamespace(cache_request=None, true_condition=None,
+                                        and_condition=lambda *a: None,
+                                        property_condition=lambda pid, val: None)
+    el._raw = Raw()
+    el._cache = None
+    el._subtree_cached = False
+    el._tid = __import__('threading').get_ident()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        kids = el.find_all(name='x')
+    assert [k.raw for k in kids] == ['raw0', 'raw1']
+    assert all(not k.is_cached for k in kids), '降级后不应谎报带缓存'
+    assert [w for w in caught if '拒绝' in str(w.message)], caught
+
+
+def test_find_first_falls_back_when_provider_rejects_cache():
+    import types
+    import warnings
+
+    from spycore.uiapp.element import Element
+
+    class COMError(Exception):
+        hresult = -2147467259
+
+    class Raw:
+        def FindFirstBuildCache(self, *_args):
+            raise COMError('nope')
+
+        def FindFirst(self, *_args):
+            return 'raw-x'
+
+    el = Element.__new__(Element)
+    el._runtime = types.SimpleNamespace(cache_request=None, true_condition=None,
+                                        and_condition=lambda *a: None,
+                                        property_condition=lambda pid, val: None)
+    el._raw = Raw()
+    el._cache = None
+    el._subtree_cached = False
+    el._tid = __import__('threading').get_ident()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        hit = el.find_first(name='x', cached=True)
+    assert hit is not None and hit.raw == 'raw-x' and not hit.is_cached
+    assert [w for w in caught if '拒绝' in str(w.message)], caught
