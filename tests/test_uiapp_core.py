@@ -323,3 +323,76 @@ def test_process_guard_silent_while_alive():
         guard.check(node)
     assert guard.count == 4
 
+
+
+# ---------------------------------------------------------------- E_ACCESSDENIED 语义（S-1）
+
+
+def _dead_or_denied_element(*, alive):
+    """构造一个只实现「读属性就抛 E_ACCESSDENIED」的 Element 替身。
+
+    ``alive=True`` 时 ProcessId 探测能读通（真权限问题），
+    ``alive=False`` 时探测也失败（元素已不可达 → 应判失效）。
+    """
+    import types
+
+    from spycore.uiapp.element import Element
+    from spycore.uiapp.props import PROPERTY_IDS
+
+    class COMError(Exception):
+        hresult = 0x80070005
+
+    class Raw:
+        @property
+        def CurrentName(self):
+            raise COMError('boom')
+
+        def GetCurrentPropertyValue(self, pid):
+            if pid == PROPERTY_IDS['process_id'] and alive:
+                return 1234
+            raise COMError('boom')
+
+        def GetCachedPropertyValue(self, pid):
+            raise COMError('boom')
+
+        def GetFirstChildElement(self, *_args):
+            raise COMError('boom')
+
+    el = Element.__new__(Element)
+    el._runtime = types.SimpleNamespace(
+        module=None,
+        walker=Raw(),
+        true_condition=None,
+        subtree_cache_request=None,
+    )
+    el._raw = Raw()
+    el._cache = None
+    el._subtree_cached = False
+    return el
+
+
+def test_access_denied_on_dead_element_becomes_stale():
+    from spycore.uiapp.errors import UiaAccessDenied, UiaStale
+
+    el = _dead_or_denied_element(alive=False)
+    with pytest.raises(UiaStale) as info:
+        _ = el.name
+    assert not isinstance(info.value, UiaAccessDenied)
+    assert info.value.hresult == 0x80070005
+    assert 'get_live' in str(info.value)
+
+
+def test_access_denied_on_live_element_stays_access_denied():
+    from spycore.uiapp.errors import UiaAccessDenied
+
+    el = _dead_or_denied_element(alive=True)
+    with pytest.raises(UiaAccessDenied):
+        _ = el.name
+
+
+def test_access_denied_on_dead_element_in_children_path_also_stale():
+    from spycore.uiapp.errors import UiaStale
+
+    el = _dead_or_denied_element(alive=False)
+    with pytest.raises(UiaStale):
+        el.children()

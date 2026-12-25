@@ -17,7 +17,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.1`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.2`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -25,10 +25,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.1/spycore-0.2.1-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.2/spycore-0.2.2-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.1-py3-none-any.whl
+pip install spycore-0.2.2-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -127,7 +127,7 @@ from spycore.uiapp.errors import UiaError, UiaStale, UiaNotFound, UiaPatternUnsu
 
 `classify(exc, op=...)` 把 comtypes 的 COMError 转成上面这些；`UiaStale` 表示元素已失效（重试无意义），`UiaPatternUnsupported` 表示控件不支持该 Pattern（不是失败）。
 
-**已知缺陷（0.2.1 未修，用前必读）**：窗口被关掉/进程被杀之后，provider 对属性读回的是 `E_ACCESSDENIED (0x80070005)`，`classify` 会给出 **`UiaAccessDenied`**，而不是承诺的 `UiaStale`（同一元素的 `summary()` 却已经显示 `<元素已失效>`）。所以「拿 `UiaStale` 分支去重定位」在关窗场景下收不到信号。在修好之前，按 `UiaError` 的父类一次性兜住，或自己用 `win_hwnd` 判窗口还在不在。
+**关窗/杀进程后的语义（0.2.2 起）**：provider 对已死元素回的是 `E_ACCESSDENIED (0x80070005)`，和真 UIPI 拦截同一个 HRESULT。本层会在出错路径上再做一次反向探测（拿同一元素读 ProcessId）：读得到 → 真权限问题，报 `UiaAccessDenied`；读不到 → 元素已不可达，报 **`UiaStale`**。所以「拿 `UiaStale` 分支去重定位」现在能正常收到信号。代价只在出错时多一次跨进程读，正常读取不受影响。
 
 ## 不做什么（明确边界，省得对照老包挑刺）
 
@@ -153,5 +153,6 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+- `0.2.2`：关窗/杀进程后的 `E_ACCESSDENIED` 不再一律报 `UiaAccessDenied`——出错路径补一次反向探测（读同一元素的 ProcessId），读不到就判 **`UiaStale`**；真 UIPI 拦截仍是 `UiaAccessDenied`。`name`/`rect`/`children()`/`find_first` 四条路径均真机实测覆盖，单属性读 A/B 仍为老包 1.05×。
 - `0.2.1`：`Element.pattern()` 默认把 `GetCurrentPattern` 交回的裸 `POINTER(IUnknown)` **QI 到强类型接口**（`IUIAutomationWindowPattern` 等，`typed=False` 可关）——0.1.0 的成品动作全栽在 `AttributeError` 上就是这一步；`Requires-Dist` 补 `psutil>=5.9`（`session.tree(crash_watch>0)` 依赖它）；`Runtime.bind()` 首次绑定加锁；新增 `quick.warmup()`；`bench` 属性标签按权威 `PropertyId` 逐条订正。
 - `0.2.0`：修 `Window/ScrollItem` PatternId 对调（10009/10017）、新增文本与成品动作/等待/窗口工具、删占位 URL。

@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 # 单向导出：D:\ControlCatcher（产品仓库，唯一事实源） → D:\spycore（对外发布仓库）
 # 只导出包本体与包外可独立运行的东西；产品代码 gcs / dist / manual / _team 一律不进。
 # 跑法： powershell -ExecutionPolicy Bypass -File D:\spycore\_sync_from_source.ps1
@@ -17,6 +17,8 @@ $tests = @(
 robocopy "$src\spycore" "$dst\spycore" /MIR /NFL /NDL /NJH /NJS /XD __pycache__ | Out-Null
 Copy-Item "$src\pyproject.toml" "$dst\pyproject.toml" -Force
 Copy-Item "$src\pkg\README.md" "$dst\README.md" -Force
+New-Item -ItemType Directory -Force -Path "$dst\pkg" | Out-Null
+Copy-Item "$src\pkg\README.md" "$dst\pkg\README.md" -Force
 Copy-Item "$src\pkg\examples\demo.py" "$dst\examples\demo.py" -Force
 Copy-Item "$src\bench\bench_ab.py" "$dst\bench\bench_ab.py" -Force
 

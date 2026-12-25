@@ -11,7 +11,8 @@
 
 from __future__ import annotations
 
-from .errors import UiaError, UiaPatternUnsupported, classify, is_null_pointer
+from .errors import (UiaAccessDenied, UiaError, UiaPatternUnsupported, UiaStale,
+                     classify, is_null_pointer)
 from .patterns import PATTERN_IDS, interface_name
 from .props import (PID_IS_CONTROL_ELEMENT, PID_NATIVE_WINDOW_HANDLE, PROPERTY_IDS,
                     control_type_legacy_name, control_type_name, default_for, live_value,
@@ -147,6 +148,32 @@ class Element:
             # 说明结构在手里，抛错只能是叶子。
             return [] if self._subtree_cached else None
 
+    def _translate(self, exc: Exception, op: str, detail: str = '') -> UiaError:
+        """统一翻译，外加一条「E_ACCESSDENIED 到底算权限还是算失效」的判定。
+
+        关窗/杀进程后，provider 对属性读回的是 ``E_ACCESSDENIED (0x80070005)``，
+        跟真 UIPI 拦截同一个 HRESULT。只看 HRESULT 会把「元素没了」报成
+        「权限不足」，调用方按 ``UiaStale`` 分支去重定位就永远收不到信号
+        （外部验收 S-1）。这里做一次反向探测：拿同一个元素再读一次 ProcessId，
+        读得到说明元素还活着（那是真权限问题），读不到说明已经不可达（判定失效）。
+
+        代价只在出错路径上多一次跨进程读；正常读取完全不受影响。
+        """
+        err = classify(exc, op=op, detail=detail)
+        if isinstance(err, UiaAccessDenied) and self._looks_dead():
+            note = f'{detail} ' if detail else ''
+            return UiaStale(note + '元素已不可达（provider 回 E_ACCESSDENIED，二次探测同样失败）',
+                            hresult=err.hresult, op=op)
+        return err
+
+    def _looks_dead(self) -> bool:
+        """读一次 ProcessId 试探元素是否还可达；读不到就是死了。"""
+        try:
+            self._raw.GetCurrentPropertyValue(PROPERTY_IDS['process_id'])
+        except Exception:                     # noqa: BLE001  读不到即判失效
+            return True
+        return False
+
     def _get(self, pid: int):
         if self._cache is not None:
             if pid not in self._cache:
@@ -162,7 +189,7 @@ class Element:
                         # 只是得现问一次；结果记进字典，第二次不再往返。
                         self._cache[pid] = self._read_live(pid)
                     else:
-                        raise classify(exc, op='get_cached', detail=f'pid={pid}') from exc
+                        raise self._translate(exc, 'get_cached', detail=f'pid={pid}') from exc
             return self._cache[pid]
         return self._read_live(pid)
 
@@ -173,7 +200,7 @@ class Element:
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):
                 return default_for(pid)
-            raise classify(exc, op='get_live', detail=f'pid={pid}') from exc
+            raise self._translate(exc, 'get_live', detail=f'pid={pid}') from exc
 
     # ---------------------------------------------------------------- 属性
 
@@ -263,7 +290,7 @@ class Element:
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):
                 return True
-            raise classify(exc, op='get_live', detail='is_control_element') from exc
+            raise self._translate(exc, 'get_live', detail='is_control_element') from exc
 
     @property
     def native_window_handle(self) -> int:
@@ -273,7 +300,7 @@ class Element:
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):
                 return 0
-            raise classify(exc, op='get_live', detail='hwnd') from exc
+            raise self._translate(exc, 'get_live', detail='hwnd') from exc
 
     # ---------------------------------------------------------------- 父链
 
@@ -292,7 +319,7 @@ class Element:
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):
                 return None
-            raise classify(exc, op='get_parent') from exc
+            raise self._translate(exc, 'get_parent') from exc
         raw = _alive(raw)
         return None if raw is None else Element(self._runtime, raw)
 
@@ -323,7 +350,7 @@ class Element:
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):          # comtypes 把「找不到」变成 ValueError
                 return []
-            raise classify(exc, op=op) from exc
+            raise self._translate(exc, op) from exc
         return [Element(self._runtime, found.GetElement(i), cached=cached)
                 for i in range(found.Length)]
 
@@ -339,7 +366,7 @@ class Element:
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):          # WinForms 上没命中就走这条路
                 return None
-            raise classify(exc, op=op) from exc
+            raise self._translate(exc, op) from exc
         raw = _alive(found)
         return None if raw is None else Element(self._runtime, raw, cached=cached)
 
@@ -359,7 +386,7 @@ class Element:
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):
                 return None
-            raise classify(exc, op='get_pattern', detail=f'id={pattern_id}') from exc
+            raise self._translate(exc, 'get_pattern', detail=f'id={pattern_id}') from exc
         if raw is None:
             return None
         if interface is None and typed:
@@ -414,7 +441,7 @@ class Element:
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):
                 return []
-            raise classify(exc, op='get_children') from exc
+            raise self._translate(exc, 'get_children') from exc
         out = []
         while True:
             raw = _alive(raw)
@@ -426,7 +453,7 @@ class Element:
             except Exception as exc:          # noqa: BLE001
                 if is_null_pointer(exc):
                     return out
-                raise classify(exc, op='get_sibling') from exc
+                raise self._translate(exc, 'get_sibling') from exc
 
     def raw_children(self) -> list['Element']:
         """直接子级，**raw 视图**（walker 逐个走），与建树看到的是同一棵树。
@@ -449,7 +476,7 @@ class Element:
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):
                 return []
-            raise classify(exc, op='get_raw_children') from exc
+            raise self._translate(exc, 'get_raw_children') from exc
         out = []
         while True:
             raw = _alive(raw)
@@ -461,7 +488,7 @@ class Element:
             except Exception as exc:          # noqa: BLE001
                 if is_null_pointer(exc):
                     return out
-                raise classify(exc, op='get_raw_sibling') from exc
+                raise self._translate(exc, 'get_raw_sibling') from exc
 
     def descendants(self, *, cached: bool = True) -> list['Element']:
         """全部后代，扁平列表。"""
@@ -482,7 +509,7 @@ class Element:
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):
                 return None
-            raise classify(exc, op='get_first_child') from exc
+            raise self._translate(exc, 'get_first_child') from exc
         raw = _alive(raw)
         return None if raw is None else Element(self._runtime, raw)
 
@@ -519,7 +546,7 @@ class Element:
             try:
                 value = pattern.Value
             except Exception as exc:          # noqa: BLE001
-                raise classify(exc, op='text', detail='value') from exc
+                raise self._translate(exc, 'text', detail='value') from exc
             if value:
                 return _clip(str(value), limit)
         return _clip(self.name, limit)
