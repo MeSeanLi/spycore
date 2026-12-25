@@ -47,6 +47,14 @@ class UiaCancelled(UiaError):
     """调用方取消。"""
 
 
+class UiaWrongThread(UiaError):
+    """Element 在非创建线程上被使用（``SPYCORE_STRICT_THREAD=1`` 时才抛）。
+
+    UIA 元素绑在 COM apartment 上，跨线程靠隐式 marshaling 有时能跑通但不是
+    契约。默认只给一条 RuntimeWarning；要把它变成硬错误就设环境变量。
+    """
+
+
 #: HRESULT -> 异常类型。只收实测会遇到的，不臆造。
 _HRESULT_MAP = {
     0x80070005: UiaAccessDenied,            # E_ACCESSDENIED

@@ -22,6 +22,7 @@ from .errors import (
     UiaStale,
     UiaTargetGone,
     UiaTimeout,
+    UiaWrongThread,
 )
 from .props import PROPERTY_IDS
 from .runtime import Runtime
@@ -38,4 +39,5 @@ __all__ = [
     'UiaStale',
     'UiaTargetGone',
     'UiaTimeout',
+    'UiaWrongThread',
 ]

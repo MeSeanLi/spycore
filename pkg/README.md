@@ -17,7 +17,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.2`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.3`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -25,10 +25,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.2/spycore-0.2.2-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.3/spycore-0.2.3-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.2-py3-none-any.whl
+pip install spycore-0.2.3-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -117,7 +117,7 @@ UIA 的 COM 对象不能跨套间传。spycore 的约定：
 - 跨线程只传**数据**（`LiveHit` / `TargetSeed` / dict），不传 `Element`；
 - 复核、鼠标探测各走自己的常驻线程（`verify_worker()` / `live_worker()`），由 `ComWorker` 统一收口。
 
-`Element` 本身不拦跨线程使用：COM 会隐式 marshaling，多数 provider 上「碰巧能跑」，但这不是契约，别依赖。
+`Element` 现在带线程护栏（`0.2.3`）：创建时记住所属线程，越界使用时**第一次**给一条 `RuntimeWarning`（同一 runtime 只提醒一次），之后照旧可用——因为 COM 的隐式 marshaling 在多数 provider 上确实「碰巧能跑」，一刀切抛异常会把存量用法全打断。要把提醒变成硬错误，设环境变量 `SPYCORE_STRICT_THREAD=1`，越界直接抛 `UiaWrongThread`。护栏每次调用约 60 ns，不在热路上。
 
 ## 错误模型
 
@@ -153,6 +153,7 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+- `0.2.3`：`Element` 加**线程护栏**——创建时记线程，跨线程使用首次给 `RuntimeWarning`（每个 runtime 一次），设 `SPYCORE_STRICT_THREAD=1` 改抛 `UiaWrongThread`（新增异常，已进 `spycore.uiapp.__all__`）；护栏立在 `raw`/`_read_live`/`prime_subtree`/`_condition`/`pattern`/`children`/`raw_children`/`document_text`/`text` 九个入口。真机同线程读 0.118 ms/次，护栏不在热路上。
 - `0.2.2`：关窗/杀进程后的 `E_ACCESSDENIED` 不再一律报 `UiaAccessDenied`——出错路径补一次反向探测（读同一元素的 ProcessId），读不到就判 **`UiaStale`**；真 UIPI 拦截仍是 `UiaAccessDenied`。`name`/`rect`/`children()`/`find_first` 四条路径均真机实测覆盖，单属性读 A/B 仍为老包 1.05×。
 - `0.2.1`：`Element.pattern()` 默认把 `GetCurrentPattern` 交回的裸 `POINTER(IUnknown)` **QI 到强类型接口**（`IUIAutomationWindowPattern` 等，`typed=False` 可关）——0.1.0 的成品动作全栽在 `AttributeError` 上就是这一步；`Requires-Dist` 补 `psutil>=5.9`（`session.tree(crash_watch>0)` 依赖它）；`Runtime.bind()` 首次绑定加锁；新增 `quick.warmup()`；`bench` 属性标签按权威 `PropertyId` 逐条订正。
 - `0.2.0`：修 `Window/ScrollItem` PatternId 对调（10009/10017）、新增文本与成品动作/等待/窗口工具、删占位 URL。

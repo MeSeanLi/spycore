@@ -11,13 +11,21 @@
 
 from __future__ import annotations
 
+import os
+import threading
+import warnings
+
 from .errors import (UiaAccessDenied, UiaError, UiaPatternUnsupported, UiaStale,
-                     classify, is_null_pointer)
+                     UiaWrongThread, classify, is_null_pointer)
 from .patterns import PATTERN_IDS, interface_name
 from .props import (PID_IS_CONTROL_ELEMENT, PID_NATIVE_WINDOW_HANDLE, PROPERTY_IDS,
                     control_type_legacy_name, control_type_name, default_for, live_value,
                     normalize)
 from .runtime import SCOPE_CHILDREN, SCOPE_DESCENDANTS, Runtime
+
+# 跨线程使用 Element 时是「提醒」还是「直接拒绝」。默认提醒：老代码里确有
+# 拿去做隐式 marshaling 的用法，一刀切抛异常会把它们全打断。
+_STRICT_THREAD = os.environ.get('SPYCORE_STRICT_THREAD', '') in ('1', 'true', 'yes')
 
 
 def _alive(raw):
@@ -69,7 +77,7 @@ def _not_cached(exc: BaseException) -> bool:
 
 class Element:
     """一个 UIA 元素的句柄。线程绑定：只在持有它的 COM 线程上使用。"""
-    __slots__ = ('_runtime', '_raw', '_cache', '_subtree_cached')
+    __slots__ = ('_runtime', '_raw', '_cache', '_subtree_cached', '_tid')
 
     def __init__(self, runtime: Runtime, raw, *, cached: bool = False) -> None:
         self._runtime = runtime
@@ -79,12 +87,42 @@ class Element:
         # 只有它为 True 时 children() 才敢走 GetCachedChildren —— 那是一
         # 次本地结构展开，没有跨进程往返。
         self._subtree_cached = False
+        # 创建它的线程。COM 指针只能在同一个 apartment/线程上用；跨线程传
+        # Element 靠隐式 marshaling 偶尔能跑通，那是运气不是契约（外部验收
+        # S-3）。默认第一次越界用给一条 RuntimeWarning，设
+        # ``SPYCORE_STRICT_THREAD=1`` 直接抛 UiaWrongThread。
+        self._tid = threading.get_ident()
+        self._guard_thread()
+
+    # ---------------------------------------------------------------- 线程
+
+    def _guard_thread(self) -> None:
+        """越界使用 Element 时提醒或直接拒绝。每次调用 60 ns 量级，可忽略。"""
+        tid = getattr(self, '_tid', None)
+        if tid is None:
+            return
+        cur = threading.get_ident()
+        if tid == cur:
+            return
+        msg = (f'Element 在非创建线程上使用：创建于 {tid}，当前 {cur}。'
+               'UIA 元素绑定 COM apartment，跨线程请在本线程重新解析，'
+               '或把整个采集放进同一个线程。')
+        if _STRICT_THREAD:
+            raise UiaWrongThread(msg, op='thread')
+        runtime = self._runtime
+        if not getattr(runtime, '_thread_warned', False):
+            try:
+                runtime._thread_warned = True
+            except Exception:                 # noqa: BLE001 - 拿不到就每次都提醒
+                pass
+            warnings.warn(msg, RuntimeWarning, stacklevel=3)
 
     # ---------------------------------------------------------------- 基础
 
     @property
     def raw(self):
         """原始 IUIAutomationElement。只有确实需要调 Pattern 时才碰它。"""
+        self._guard_thread()
         return self._raw
 
     @property
@@ -107,6 +145,7 @@ class Element:
         返回 ``None`` 表示 provider 不吃子树缓存（资源监视器会直接 E_FAIL），
         调用方照旧逐层枚举 —— 这是优化不是正确性，拿不到就慢着走。
         """
+        self._guard_thread()
         try:
             array = self._raw.FindAllBuildCache(
                 SCOPE_CHILDREN, self._runtime.true_condition,
@@ -195,6 +234,7 @@ class Element:
 
     def _read_live(self, pid: int):
         """绕开缓存现问一次 provider。缓存未命中的那几项走这里。"""
+        self._guard_thread()
         try:
             return normalize(pid, live_value(self._raw, pid))
         except Exception as exc:              # noqa: BLE001
@@ -326,6 +366,7 @@ class Element:
     # ---------------------------------------------------------------- 查找
 
     def _condition(self, *, name=None, class_name=None, automation_id=None, control_type=None):
+        self._guard_thread()
         rt = self._runtime
         build = []
         if name is not None:
@@ -381,6 +422,7 @@ class Element:
         ``.Invoke`` / ``.CurrentCanMaximize`` 会抛 ``AttributeError``。拿不到强类型
         （provider 只给裸接口）时退回裸接口，不因此报错。
         """
+        self._guard_thread()
         try:
             raw = self._raw.GetCurrentPattern(pattern_id)
         except Exception as exc:              # noqa: BLE001
@@ -436,6 +478,7 @@ class Element:
 
     def _walk_children(self) -> list['Element']:
         """控件视图 walker 逐个走兄弟。与 :meth:`raw_children` 对称，只换遍历器。"""
+        self._guard_thread()
         try:
             raw = self._runtime.walker.GetFirstChildElement(self._raw)
         except Exception as exc:              # noqa: BLE001
@@ -471,6 +514,7 @@ class Element:
         注意用的是 :attr:`Runtime.raw_walker`（``RawViewWalker``），**不是**
         ``walker``（控件视图）—— 控件视图少一层壳，``Depth`` 会整体错位。
         """
+        self._guard_thread()
         try:
             raw = self._runtime.raw_walker.GetFirstChildElement(self._raw)
         except Exception as exc:              # noqa: BLE001
@@ -522,6 +566,7 @@ class Element:
         「退回去读 Name」的猜测（Name 常常是标签），要兜底请用 :meth:`text`。
         ``limit > 0`` 时按字符截断并补省略号。
         """
+        self._guard_thread()
         pattern = self.pattern(PATTERN_IDS['Text'])
         if pattern is None:
             raise UiaPatternUnsupported('控件不支持 Text 模式', op='document_text')
@@ -536,6 +581,7 @@ class Element:
         「读到空」返回 ``''``，「读不到」（元素失效 / 越权）照常抛
         :class:`UiaError` —— 两者混为一谈，上层就会把失效当成空值静默吞掉。
         """
+        self._guard_thread()
         pattern = self.pattern(PATTERN_IDS['Text'])
         if pattern is not None:
             text = _range_text(pattern)

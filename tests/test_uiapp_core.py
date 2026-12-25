@@ -368,6 +368,7 @@ def _dead_or_denied_element(*, alive):
     el._raw = Raw()
     el._cache = None
     el._subtree_cached = False
+    el._tid = __import__('threading').get_ident()   # 造它的就是当前线程
     return el
 
 
@@ -396,3 +397,70 @@ def test_access_denied_on_dead_element_in_children_path_also_stale():
     el = _dead_or_denied_element(alive=False)
     with pytest.raises(UiaStale):
         el.children()
+
+# ---------------------------------------------------------------- 跨线程护栏（S-3）
+
+
+def _cross_thread_call(el, strict=None):
+    """在另一个线程里读一次 el.name，返回 (异常, 警告文本列表)。"""
+    import threading
+    import warnings
+
+    from spycore.uiapp import element as mod
+
+    old = mod._STRICT_THREAD
+    if strict is not None:
+        mod._STRICT_THREAD = strict
+    out = {'exc': None, 'warn': []}
+
+    def run():
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            try:
+                _ = el.name
+            except Exception as exc:          # noqa: BLE001  假 raw 必抛
+                out['exc'] = exc
+        out['warn'] = [str(w.message) for w in caught]
+
+    try:
+        t = threading.Thread(target=run)
+        t.start()
+        t.join()
+    finally:
+        mod._STRICT_THREAD = old
+    return out['exc'], out['warn']
+
+
+def test_cross_thread_warns():
+    el = _dead_or_denied_element(alive=True)
+    _exc, warns = _cross_thread_call(el)
+    assert [w for w in warns if '非创建线程' in w], warns
+
+
+def test_cross_thread_warns_only_once_per_runtime():
+    el = _dead_or_denied_element(alive=True)
+    _cross_thread_call(el)                    # 第一次：runtime 打标
+    _exc, warns = _cross_thread_call(el)
+    assert not [w for w in warns if '非创建线程' in w], warns
+
+
+def test_cross_thread_silent_in_own_thread():
+    el = _dead_or_denied_element(alive=True)
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        try:
+            _ = el.name
+        except Exception:                     # noqa: BLE001
+            pass
+    assert not [w for w in caught if '非创建线程' in str(w.message)]
+
+
+def test_cross_thread_strict_mode_raises():
+    from spycore.uiapp.errors import UiaWrongThread
+
+    el = _dead_or_denied_element(alive=True)
+    exc, warns = _cross_thread_call(el, strict=True)
+    assert isinstance(exc, UiaWrongThread), exc
+    assert not [w for w in warns if '非创建线程' in w], warns
