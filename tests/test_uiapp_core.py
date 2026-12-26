@@ -278,12 +278,24 @@ def test_find_first_null_becomes_none():
     assert element.find_first(name='不存在', cached=True) is None
 
 
-def test_find_all_null_becomes_empty():
+def test_find_all_null_is_not_empty():
+    """NULL 不等于「没命中」，不能再被静默当成 []。
+
+    0.2.4~0.2.7 的 `NullRaw` 语义是「provider 回了 NULL 数组」，旧实现把它当空
+    列表返回（假绿）；0.2.8 起带退避重试，几次都是 NULL 就抛 UiaError。「真的
+    没命中」provider 回的是有效空数组（见 test_find_all_empty_array_is_not_retried）。
+    """
     from spycore.uiapp.element import Element
+    from spycore.uiapp.errors import UiaError
 
     element = Element(FakeRuntime(), NullRaw(), cached=False)
-    assert element.find_all(name='不存在') == []
-    assert element.find_all(name='不存在', cached=False) == []
+    for cached in (True, False):
+        try:
+            element.find_all(name='不存在', cached=cached)
+        except UiaError as exc:
+            assert 'NULL' in str(exc)
+        else:
+            raise AssertionError(f'cached={cached} 时 NULL 被当成了空结果')
 
 
 def test_pattern_null_becomes_none():
@@ -706,6 +718,70 @@ def test_root_element_is_cached_per_runtime(monkeypatch):
     b = quick.root_element()
     assert a is b
     assert len(calls) == 1
+
+
+def test_find_all_retries_when_null_arrives_as_value_error():
+    """NULL 的第二种形态：comtypes 在访问时抛 ``ValueError: NULL COM pointer access``。
+
+    这跟「回一个 NULL 数组指针」是同一件事，不能当空列表返回（第三方复核
+    2026-12-26 建议-1）。
+    """
+    class Arr:
+        Length = 1
+
+        def GetElement(self, i):
+            return object()
+
+    class Raw:
+        calls = 0
+
+        def FindAll(self, scope, cond):
+            Raw.calls += 1
+            if Raw.calls < 3:
+                raise ValueError('NULL COM pointer access')
+            return Arr()
+
+    el = _bare_el(Raw())
+    assert len(el.find_all(scope=4, cached=False)) == 1
+    assert Raw.calls == 3
+
+
+def test_find_all_raises_when_null_keeps_coming_as_value_error():
+    """三次都抛 NULL ValueError，也必须报 UiaError，而不是 []。"""
+    from spycore.uiapp.errors import UiaError
+
+    class Raw:
+        calls = 0
+
+        def FindAll(self, scope, cond):
+            Raw.calls += 1
+            raise ValueError('NULL COM pointer access')
+
+    el = _bare_el(Raw())
+    try:
+        el.find_all(scope=4, cached=False)
+    except UiaError as exc:
+        assert 'NULL' in str(exc)
+    else:
+        raise AssertionError('应为 UiaError，实际返回了结果')
+    assert Raw.calls == 3
+
+
+def test_find_all_empty_array_is_not_retried():
+    """真没命中：provider 回有效空数组，只问一次、返回 []。"""
+    class Arr:
+        Length = 0
+
+    class Raw:
+        calls = 0
+
+        def FindAll(self, scope, cond):
+            Raw.calls += 1
+            return Arr()
+
+    el = _bare_el(Raw())
+    assert el.find_all(scope=4, cached=False) == []
+    assert Raw.calls == 1
 
 
 def _bare_el(raw):

@@ -257,7 +257,11 @@ def main() -> None:
     ap.add_argument('--stack', choices=('new', 'old'), required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--rounds', type=int, default=1)
+    ap.add_argument('--only', default='',
+                    help='只跑这些场景（逗号分隔的 key，如 props16,prop_name）；'
+                         '定位单个 API 的差距用它，别每次把整树也跑一遍')
     args = ap.parse_args()
+    only = {k.strip() for k in args.only.split(',') if k.strip()}
 
     api, root, win = (build_new() if args.stack == 'new' else build_old())
 
@@ -283,6 +287,8 @@ def main() -> None:
 
         out = {'stack': args.stack, 'window': WINDOW, 'scenario': {}}
         for key, label, iters in SCENARIOS:
+            if only and key not in only:
+                continue
             fn = api.get(key)
             if fn is None or (key == 'text' and edit is None):
                 out['scenario'][key] = {'label': label, 'skip': '目标控件不存在'}

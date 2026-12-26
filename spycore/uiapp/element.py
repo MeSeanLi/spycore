@@ -414,22 +414,29 @@ class Element:
         ``Descendants + subtree cache`` 直接回 ``E_FAIL 0x80004005``）。这时
         退回不带缓存的 ``FindAll``，元素按实时模式返回，并给一条
         ``RuntimeWarning``（每 runtime 一次）——降级要能被看见，不能装成正常。
+
+        provider 有时不回空数组，而是回**NULL**——资源监视器的 Descendants
+        实测就是这样：同一条件隔一会儿再问，给回几千上万条。NULL **不等于**
+        「没命中」，所以带短退避重试；几次都是 NULL 才抛 :class:`UiaError`。
+        「真的没命中」provider 回的是**有效空数组**（``Length=0``），这时只问
+        一次、不重试、不睡，正常返回 ``[]``。
         """
         cond = self._condition(**kwargs)
         op = 'find_all_cached' if cached else 'find_all'
-        # provider 有时不回空数组，而是回**值为 NULL 的数组指针**——资源监视器
-        # 的 Descendants 实测就是这样：同一条件隔一会儿再问，给回几千上万条。
-        # 所以 NULL **不等于**「没命中」：当成空列表会把「明明命中了」静默变成
-        # 0 条，那是假绿。这里带短退避重试，几次都是 NULL 才如实报错，由调用方
-        # 决定自己再重试还是换策略。
         found = None
         for attempt in range(_NULL_ARRAY_TRIES):
             try:
                 raw_found = (self._raw.FindAllBuildCache(scope, cond, self._runtime.cache_request)
                              if cached else self._raw.FindAll(scope, cond))
             except Exception as exc:          # noqa: BLE001
-                if is_null_pointer(exc):      # comtypes 把「找不到」变成 ValueError
-                    return []
+                # NULL 有两种形态：① 回一个值为 NULL 的数组指针（下面 _alive 归一）；
+                # ② comtypes 在访问时抛 ``ValueError: NULL COM pointer access``。
+                # 两种都是「provider 没给结果」，都算一次 NULL 尝试——把它当空列表
+                # 返回就是同一类假绿（第三方复核 2026-12-26 的建议-1）。
+                if is_null_pointer(exc):
+                    if attempt + 1 < _NULL_ARRAY_TRIES:
+                        time.sleep(_NULL_ARRAY_BACKOFF * (attempt + 1))
+                    continue
                 if cached and _not_cached(exc):
                     self._warn_cache_rejected('find_all', exc)
                     return self.find_all(scope=scope, cached=False, **kwargs)
@@ -440,7 +447,7 @@ class Element:
             if attempt + 1 < _NULL_ARRAY_TRIES:
                 time.sleep(_NULL_ARRAY_BACKOFF * (attempt + 1))
         if found is None:
-            raise UiaError(f'provider 连 {_NULL_ARRAY_TRIES} 次都只回 NULL 元素数组（不是空结果）',
+            raise UiaError(f'provider 连 {_NULL_ARRAY_TRIES} 次都只回 NULL（不是空结果）',
                            op=op)
         return [Element(self._runtime, found.GetElement(i), cached=cached)
                 for i in range(found.Length)]
