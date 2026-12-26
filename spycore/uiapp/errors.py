@@ -140,6 +140,31 @@ def is_null_pointer(exc: BaseException) -> bool:
             and str(exc).strip().startswith('NULL COM pointer access'))
 
 
+def is_element_gone(exc: BaseException) -> bool:
+    """**探针型**入口用：这个元素/句柄已经拿不到了，应当回 ``None`` 而不是抛。
+
+    「探针」指 ``quick.element_from_handle`` / ``quick.focused_element`` /
+    ``Element.clickable_point`` 这类**询问**语义的入口：问「有没有」时，
+    「没有」不是异常。
+
+    收的 HRESULT（都是实测来源，不臆造）：
+
+    * ``0x80040201`` ``UIA_E_ELEMENTNOTAVAILABLE``：非法句柄（如 ``99999999``）、
+      已关闭窗口的旧句柄、刚被销毁的控件。
+    * ``0x80070490`` ``ERROR_ELEMENT_NOT_FOUND``：句柄不属于任何窗口。
+    * ``0x800706BA`` / ``0x80010108``：目标进程已退出、RPC 断开——对探针来说
+      等价于「没有了」。
+
+    **不收** ``0x80070005``（权限）：那是真问题，必须让调用方看见；也不收
+    ``0x80070057``（参数错）：那是调用方的 bug，静默成 ``None`` 只会把 bug 藏起来。
+    （第三方复核 2026-12-26 建议-②：这三个入口以前把裸 ``COMError`` 直接抛给调用方，
+    与 docstring 写的「失效返回 None」不符。）
+    """
+    if is_null_pointer(exc):
+        return True
+    return _hresult_of(exc) in (0x80040201, 0x80070490, 0x800706BA, 0x80010108)
+
+
 def is_stale(exc: BaseException) -> bool:
     """元素在遍历途中失效：列表刷新、界面重建、provider 换了底层元素。
 

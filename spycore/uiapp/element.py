@@ -380,11 +380,16 @@ class Element:
         「换了身的同一位置」误判成命中。``other=None`` 一律 False。
 
         别拿它当 ``refind()`` 用：它只回答「这两份引用是不是同一个」，不重新搜索。
+        任一方已失效时抛 ``UiaStale``（不是返回 ``False``）：返回 ``False`` 会让
+        调用方以为「元素换了」，实际是「元素没了」，两种处置完全不同。
         """
         if other is None:
             return False
         self._guard_thread()
-        return bool(self._runtime.compare_elements(self._raw, other.raw))
+        try:
+            return bool(self._runtime.compare_elements(self._raw, other.raw))
+        except Exception as exc:              # noqa: BLE001
+            raise self._translate(exc, 'compare_elements') from exc
 
     def clickable_point(self) -> tuple[int, int] | None:
         """provider 认可的一个「可点中的点」；不给点返回 None（老库 ``GetClickablePoint``）。
@@ -406,14 +411,24 @@ class Element:
                 return None
             raise self._translate(exc, 'get_live', detail='clickable_point') from exc
         # comtypes 的返回形状见过两种：(POINT, VARIANT_BOOL) 与裸 POINT
+        bare_point = False
         if isinstance(got, tuple) and len(got) == 2 and hasattr(got[0], 'x'):
             point, ok = got
             if not int(ok):
                 return None
             got = point
+        else:
+            bare_point = True
         if not hasattr(got, 'x'):
             return None
-        return int(got.x), int(got.y)
+        x, y = int(got.x), int(got.y)
+        if bare_point and (x, y) == (0, 0):
+            # 裸 POINT 没有 ok 位，分不清「真的是 (0,0)」还是「comtypes 把失败摊成零值」。
+            # 本层契约是「拿不到就 None、绝不编 (0,0)」（第三方复核 2026-12-26 建议-③），
+            # 所以这一格按「拿不到」处理。座标 (0,0) 是屏幕左上角，现实中不可能是
+            # 某个控件的可点中心；调用方若要硬点这个角落，直接用 input.click(0, 0)。
+            return None
+        return x, y
 
     # ---------------------------------------------------------------- 父链
 

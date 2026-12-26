@@ -11,7 +11,8 @@ $dst = 'D:\spycore'
 $tests = @(
     'test_action_convenience.py', 'test_com_worker.py', 'test_pattern_table.py',
     'test_uiapp_core.py', 'test_uiapp_input.py', 'test_uiapp_subtree_cache.py',
-    'test_wait_primitives.py', 'test_window_helpers.py', '__init__.py'
+    'test_wait_primitives.py', 'test_window_helpers.py', 'test_probe_gone.py',
+    '__init__.py'
 )
 
 

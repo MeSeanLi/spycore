@@ -152,7 +152,12 @@ def element_from_handle(hwnd: int) -> Element | None:
     """窗口句柄对应的元素（老库 ``ControlFromHandle``）。需在当前线程 COM 上下文里用。
 
     手上已有 HWND（``FindWindow``、进程主窗口、捕获到的窗口控件）时，这是拿到元素最快的一步：
-    一次跨进程调用，不用从桌面往下搜。句柄失效返回 ``None``。
+    一次跨进程调用，不用从桌面往下搜。
+
+    **句柄失效返回 ``None``**：非法句柄（``99999999``）、已关闭窗口的旧句柄、
+    目标进程已退出，一律算「没有」（判据见 :func:`spycore.uiapp.errors.is_element_gone`）。
+    权限问题（``0x80070005``）与参数错误仍抛翻译后的 ``UiaError``——那两种不是
+    「没有」，静默成 ``None`` 会把真问题藏起来。
     """
     if not hwnd:
         return None
@@ -160,24 +165,28 @@ def element_from_handle(hwnd: int) -> Element | None:
     try:
         raw = rt.uia.ElementFromHandle(int(hwnd))
     except Exception as exc:                  # noqa: BLE001
-        from .errors import is_null_pointer
-        if is_null_pointer(exc):
+        from .errors import classify, is_element_gone
+        if is_element_gone(exc):
             return None
-        raise
+        raise classify(exc, op='element_from_handle', detail=str(exc)) from exc
     raw = _alive(raw)
     return None if raw is None else Element(rt, raw)
 
 
 def focused_element() -> Element | None:
-    """当前键盘焦点元素（老库 ``GetFocusedControl``）。需在当前线程 COM 上下文里用。"""
+    """当前键盘焦点元素（老库 ``GetFocusedControl``）。需在当前线程 COM 上下文里用。
+
+    没有焦点元素、或取焦点的瞬间元素已被销毁，都返回 ``None``（同
+    :func:`element_from_handle` 的「探针不抛」口径）；权限与参数错误照抛。
+    """
     rt = thread_runtime()
     try:
         raw = rt.uia.GetFocusedElement()
     except Exception as exc:                  # noqa: BLE001
-        from .errors import is_null_pointer
-        if is_null_pointer(exc):
+        from .errors import classify, is_element_gone
+        if is_element_gone(exc):
             return None
-        raise
+        raise classify(exc, op='focused_element', detail=str(exc)) from exc
     raw = _alive(raw)
     return None if raw is None else Element(rt, raw)
 
@@ -214,6 +223,27 @@ def _cursor_pos() -> tuple[int, int] | None:
     except Exception:                         # noqa: BLE001
         return None
     return int(point.x), int(point.y)
+
+
+def window(title: str, *, cached: bool = False) -> Element | None:
+    """按顶层窗口名**精确**取到**元素**（不是身份数据）；没有返回 ``None``。
+
+    和 :func:`find_top_window` 的分工：那个返回 ``dict``（``identify`` 的五个字段），
+    适合「判在不在 / 打日志」；要从这个窗口往下搜控件，需要的是**活元素**，用这个。
+
+    只发一次 ``FindFirst(Children)``（本机实测 9.7 ms）。别用 :func:`top_level`
+    枚举整个桌面来找窗口——那一步实测 870 ms，慢 90 倍。
+
+    精确同名匹配；子串/前缀要自己枚举判断。需在当前线程 COM 上下文里用
+    （与其它返回 ``Element`` 的入口一致）。
+    """
+    from .runtime import SCOPE_CHILDREN
+
+    try:
+        return root_element().find_first(scope=SCOPE_CHILDREN, cached=cached,
+                                         name=title)
+    except Exception:                         # noqa: BLE001  探不到就当没有
+        return None
 
 
 def top_level() -> list[dict]:
