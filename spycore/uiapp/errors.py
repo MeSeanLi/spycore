@@ -112,8 +112,13 @@ def is_null_pointer(exc: BaseException) -> bool:
     实测来源：WinForms 控件上 ``FindFirst`` 没有命中时、``GetCurrentPattern``
     要的 Pattern 不存在时，都会抛 ``ValueError('NULL COM pointer access')``。
     对这两种情况，正确语义分别是「没找到」和「不支持」，不该当异常往上抛。
+
+    判据只认 comtypes 那一条固定消息（前缀匹配），不做宽泛子串匹配：把
+    ``'xxx NULL COM pointer is deprecated'`` 这种无关文案也当 NULL 重试，等
+    于给正常的失败路径白加三趟往返（第三方复核 2026-12-26 的建议-3）。
     """
-    return isinstance(exc, ValueError) and 'NULL COM pointer' in str(exc)
+    return (isinstance(exc, ValueError)
+            and str(exc).strip().startswith('NULL COM pointer access'))
 
 
 def is_stale(exc: BaseException) -> bool:

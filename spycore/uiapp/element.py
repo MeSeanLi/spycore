@@ -420,37 +420,50 @@ class Element:
         「没命中」，所以带短退避重试；几次都是 NULL 才抛 :class:`UiaError`。
         「真的没命中」provider 回的是**有效空数组**（``Length=0``），这时只问
         一次、不重试、不睡，正常返回 ``[]``。
+
+        NULL 的三种形态都算一次尝试：① 回值为 NULL 的数组指针；② 调用时抛
+        ``ValueError('NULL COM pointer access')``；③ 数组「truthy 但坏掉」——
+        读 ``Length`` 或 ``GetElement`` 时才抛 NULL。第三次仍是 NULL 时抛的
+        :class:`UiaError` 会带上最后一次原始异常（``__cause__``），便于分辨
+        provider 到底是不给结果还是报错。
+
+        与 :meth:`find_first` 的不对称是**故意的**：``FindFirst`` 未命中在
+        WinForms 上本来就回 NULL，无法与「瞬时 NULL」区分，重试会让所有正常
+        的「没找到」多问两趟，所以 ``find_first`` 的 ``None`` 同时表示这两种
+        情况（见 README「find_first 的 None」一节）。
         """
         cond = self._condition(**kwargs)
         op = 'find_all_cached' if cached else 'find_all'
-        found = None
+        last_exc = None
         for attempt in range(_NULL_ARRAY_TRIES):
             try:
                 raw_found = (self._raw.FindAllBuildCache(scope, cond, self._runtime.cache_request)
                              if cached else self._raw.FindAll(scope, cond))
+                found = _alive(raw_found)
+                if found is not None:
+                    # 结果消费段也在保护内：合成出来的「truthy 坏数组」会在读
+                    # Length/取元素时才抛 NULL，漏出去就是裸 ValueError。
+                    return [Element(self._runtime, found.GetElement(i), cached=cached)
+                            for i in range(found.Length)]
             except Exception as exc:          # noqa: BLE001
-                # NULL 有两种形态：① 回一个值为 NULL 的数组指针（下面 _alive 归一）；
+                # NULL 有两种形态：① 回一个值为 NULL 的数组指针（上面 _alive 归一）；
                 # ② comtypes 在访问时抛 ``ValueError: NULL COM pointer access``。
                 # 两种都是「provider 没给结果」，都算一次 NULL 尝试——把它当空列表
                 # 返回就是同一类假绿（第三方复核 2026-12-26 的建议-1）。
                 if is_null_pointer(exc):
-                    if attempt + 1 < _NULL_ARRAY_TRIES:
-                        time.sleep(_NULL_ARRAY_BACKOFF * (attempt + 1))
-                    continue
-                if cached and _not_cached(exc):
+                    last_exc = exc
+                elif cached and _not_cached(exc):
                     self._warn_cache_rejected('find_all', exc)
                     return self.find_all(scope=scope, cached=False, **kwargs)
-                raise self._translate(exc, op) from exc
-            found = _alive(raw_found)
-            if found is not None:
-                break
+                else:
+                    raise self._translate(exc, op) from exc
+            else:
+                last_exc = None                # 走到这里说明是 NULL 数组（found is None）
             if attempt + 1 < _NULL_ARRAY_TRIES:
                 time.sleep(_NULL_ARRAY_BACKOFF * (attempt + 1))
-        if found is None:
-            raise UiaError(f'provider 连 {_NULL_ARRAY_TRIES} 次都只回 NULL（不是空结果）',
-                           op=op)
-        return [Element(self._runtime, found.GetElement(i), cached=cached)
-                for i in range(found.Length)]
+        reason = '抛 NULL COM pointer access' if last_exc is not None else '回 NULL 数组'
+        raise UiaError(f'provider 连 {_NULL_ARRAY_TRIES} 次都只{reason}（不是空结果）',
+                       op=op) from last_exc
 
     def _warn_cache_rejected(self, op: str, exc: BaseException) -> None:
         """缓存请求被 provider 拒绝：退化成实时读，但要留一条可查的痕迹。"""

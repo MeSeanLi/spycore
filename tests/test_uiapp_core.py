@@ -720,6 +720,114 @@ def test_root_element_is_cached_per_runtime(monkeypatch):
     assert len(calls) == 1
 
 
+def test_find_all_bad_array_length_is_retried_and_wrapped():
+    """数组「truthy 但坏掉」：读 Length 时才抛 NULL，也要算一次尝试并最终 UiaError。"""
+    from spycore.uiapp.errors import UiaError
+
+    class BadArr:
+        @property
+        def Length(self):
+            raise ValueError('NULL COM pointer access')
+
+        def __bool__(self):
+            return True
+
+    class Raw:
+        calls = 0
+
+        def FindAll(self, scope, cond):
+            Raw.calls += 1
+            return BadArr()
+
+    el = _bare_el(Raw())
+    try:
+        el.find_all(scope=4, cached=False)
+    except UiaError as exc:
+        assert 'NULL' in str(exc)
+        assert isinstance(exc.__cause__, ValueError)
+    else:
+        raise AssertionError('truthy 坏数组应抛 UiaError')
+    assert Raw.calls == 3
+
+
+def test_find_all_bad_get_element_is_wrapped():
+    """Length 正常但 GetElement 抛 NULL：同样算一次尝试，不漏裸 ValueError。"""
+    from spycore.uiapp.errors import UiaError
+
+    class BadArr:
+        Length = 2
+
+        def GetElement(self, i):
+            raise ValueError('NULL COM pointer access')
+
+        def __bool__(self):
+            return True
+
+    class Raw:
+        calls = 0
+
+        def FindAll(self, scope, cond):
+            Raw.calls += 1
+            return BadArr()
+
+    el = _bare_el(Raw())
+    try:
+        el.find_all(scope=4, cached=False)
+    except UiaError as exc:
+        assert isinstance(exc.__cause__, ValueError)
+    else:
+        raise AssertionError('GetElement 抛 NULL 应抛 UiaError')
+    assert Raw.calls == 3
+
+
+def test_find_all_three_null_value_error_keeps_cause():
+    """三次都抛 NULL 时，最终 UiaError 要保留原始异常链。"""
+    from spycore.uiapp.errors import UiaError
+
+    class Raw:
+        def FindAll(self, scope, cond):
+            raise ValueError('NULL COM pointer access')
+
+    el = _bare_el(Raw())
+    try:
+        el.find_all(scope=4, cached=False)
+    except UiaError as exc:
+        assert isinstance(exc.__cause__, ValueError)
+        assert '抛' in str(exc)
+    else:
+        raise AssertionError('应抛 UiaError')
+
+
+def test_null_pointer_match_is_not_substring():
+    """只有 comtypes 那条固定消息才算 NULL；无关文案不该被白重试三趟。"""
+    from spycore.uiapp.errors import is_null_pointer
+
+    assert is_null_pointer(ValueError('NULL COM pointer access'))
+    assert not is_null_pointer(ValueError('upstream said: NULL COM pointer is deprecated'))
+    assert not is_null_pointer(ValueError('database connection lost'))
+
+
+def test_find_all_foreign_value_error_is_translated_first_try():
+    """非 NULL 的 ValueError：1 次就转 UiaError，保留 cause，不重试。"""
+    from spycore.uiapp.errors import UiaError
+
+    class Raw:
+        calls = 0
+
+        def FindAll(self, scope, cond):
+            Raw.calls += 1
+            raise ValueError('upstream said: NULL COM pointer is deprecated')
+
+    el = _bare_el(Raw())
+    try:
+        el.find_all(scope=4, cached=False)
+    except UiaError as exc:
+        assert isinstance(exc.__cause__, ValueError)
+    else:
+        raise AssertionError('应抛 UiaError')
+    assert Raw.calls == 1
+
+
 def test_find_all_retries_when_null_arrives_as_value_error():
     """NULL 的第二种形态：comtypes 在访问时抛 ``ValueError: NULL COM pointer access``。
 

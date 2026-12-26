@@ -17,7 +17,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.9`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.10`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -25,10 +25,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.9/spycore-0.2.9-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.10/spycore-0.2.10-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.9-py3-none-any.whl
+pip install spycore-0.2.10-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -88,6 +88,13 @@ with com_apartment():                      # 建 COM 套间，退出自动还原
 | `errors` | 异常族：`UiaStale / UiaTargetGone / UiaAccessDenied / UiaNotFound / UiaTimeout / UiaPatternUnsupported / UiaCancelled / UiaWrongThread`，都继承 `UiaError` |
 
 > 判定「控件不支持」时抛 `UiaPatternUnsupported` / `ActionUnsupported`，**不是**返回 `None`。返回 `None` 只表示「没找到」（`pattern()`、`find_first()`）。
+> **`find_first` 的 `None` 有两种来源**：provider 真的没命中，或 provider 瞬时回了
+> NULL（comtypes 抛 `ValueError('NULL COM pointer access')`）。两者在 `FindFirst` 这一层
+> 无法区分——WinForms 上未命中本来就回 NULL，对「没找到」也重试会让所有正常否定查找
+> 白问三趟。所以：**`find_all` 对 NULL 重试到第 3 次并抛 `UiaError`；`find_first` 保持
+> 一发式、NULL → `None`**。要区分「确实不存在」和「provider 状态不稳」，请用
+> `find_all(...)` 判空（它会如实报错），或自己 `find_first` 再确认一次。
+
 > 记事本的 `Edit` 就没有 TextPattern：`document_text()` 会抛 `UiaPatternUnsupported`，`text()` 会退到 Value/Name —— 这是设计，不是缺陷。
 
 
@@ -217,6 +224,13 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 可以商用、改、闭源再分发；再分发时保留许可与版权声明、标注改过的文件。许可**明示授予专利许可**（第 3 条），也**不授予商标权**（第 6 条）——别用 `spycore` 当你自己产品的名字。
 
 ## 版本
+
+- `0.2.10`：第三方独立复核（WorkBuddy，对 0.2.9 轮子另建干净 venv、自写脚本）分级 **阻断 0 / 严重 0 / 建议 3**，三条全改：
+  ① **结果消费段纳入保护**：`find_all` 原来在重试循环之外读 `found.Length` / `GetElement(i)`，一个「truthy 但坏掉」的数组会让裸 `ValueError('NULL COM pointer access')` 漏给调用方、只问 1 次。现在整段都在 `try` 里，NULL 一律算一次尝试（与「回 NULL 数组」「调用时抛 NULL」同口径），第 3 次仍 NULL 才抛 `UiaError`。
+  ② **失败路径诊断收紧**：三次 NULL 的 `UiaError` 以前 `__cause__` 是 `None`，现在带上最后一次原始异常，便于分辨 provider 是「不给结果」还是「报错」；异常形态的文案从「只回 NULL」改成「只**抛** NULL COM pointer access」；NULL 判据从宽泛子串 `'NULL COM pointer' in str(exc)` 收紧为 comtypes 那条固定消息前缀匹配——`'upstream said: NULL COM pointer is deprecated'` 这类无关文案不再白重试三趟（实测 1 次就转 `UiaError` 且保留 cause）。
+  ③ **文档补不对称说明**：`find_first` 保持一发式、NULL → `None`（FindFirst 未命中本来就回 NULL，重试会让所有正常否定查找多问两趟），README 新增「`find_first` 的 `None` 有两种来源」一节，把这个边界写在明面上，不留给使用者猜。
+  另外补上 `spycore.__version__`（`importlib.metadata` 读取，源码树 fallback `0.0.0+source`），并把 `__init__` 里「GlobalControlSpy 的 COM 边界层」那段旧自我介绍改成 UI Automation 层的说法——对外包不该这么自我介绍。
+  复核同时确认 0.2.9 两条改动成立：`cached=True/False` 两路在 NULL 两种形态下均 3 次尝试、退避 `[0.02, 0.04]`、全 NULL 抛 `UiaError`；真未命中只问 1 次返回 `[]`；8 线程 all-NULL 整体 63 ms（退避是并行睡眠、非全局串行）；0.2.7 轮 A/B/C/D/S 用例无回退；wheel 25 个 `.py` 对 tag `9785769` blob SHA 25/25 一致。
 
 - `0.2.9`：第三方独立复核（WorkBuddy，对 0.2.8 轮子另建干净 venv、自写脚本）分级 **阻断 0 / 严重 0 / 建议 3**，三条全改：
   ① `find_all` 的 **NULL 第二种形态**也纳入重试——除了「回一个值为 NULL 的数组指针」，comtypes 还会在访问时抛 `ValueError: NULL COM pointer access`，0.2.8 里这条分支仍 `return []`，等于把同一类假绿留在原地。现在两种形态都算一次 NULL 尝试（20/40 ms 退避），第 3 次仍是 NULL 才抛 `UiaError`；「真的没命中」provider 回的是**有效空数组**（`Length=0`，只问一次、不重试不睡，返回 `[]`）。真机复验：资源监视器 `find_all(Descendants, name='绝不存在的名字')` → `[]`；`find_all(Descendants)` → 5,398 条，两条路都没被这条改动拖慢。
