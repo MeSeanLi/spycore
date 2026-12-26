@@ -17,7 +17,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.10`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.11`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -25,10 +25,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.10/spycore-0.2.10-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.11/spycore-0.2.11-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.10-py3-none-any.whl
+pip install spycore-0.2.11-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -180,6 +180,52 @@ D:\DoubaoOut\venv-orig\Scripts\python.exe bench\api_ab.py --stack old --rounds 3
 
 **底层取值不做归一**：`props.live_value(raw, pid)` 原样返回 COM 类型（矩形是 `wintypes.RECT`、布尔是 `0/1`、没有 HWND 时是 `None` 而老包给 `0`）。要归一后的值用 `Element` 的属性，两套口径不要混用。
 
+## 动作层：点一下到看见结果
+
+上面两张表量的是「看」（建树、读属性）。真正用 UIA 干活还有「动」：`Invoke`、`Toggle`、`SetValue`、鼠标点击。这一层有个别处看不到的坑——**UIA 的动作是异步的**，`Invoke()` 返回时界面还没变，所以「点一下用了多久」必须分两个数：动作调用本身多久返回，以及从调用到**在界面上看见结果**多久。
+
+靶子是 `bench/action_target.ps1`（WinForms 小窗，控件都是真 UIA 元素，点一次计数 +1，便于验证生效），脚本 `bench/action_latency.py`，同机空载、3 轮取中位、20 次迭代：
+
+| 场景（合计 = 调用 + 等到看见） | spycore | 老包 `waitTime=0` | 新/老 | 老包开箱 | 新/老 |
+|---|---|---|---|---|---|
+| `Invoke` 调用本身（连续） | **0.79 ms** | 1.09 ms | **0.72×** | 503 ms | **0.002×** |
+| `Invoke` 一次 → 计数 +1 | **2.46 ms** | 2.87 ms | **0.86×** | 503.5 ms | **0.005×** |
+| `Invoke`（间隔 100 ms） | 2.86 ms | 2.87 ms | 1.00× | 503.9 ms | 0.006× |
+| `Toggle` 一次 → 状态翻转 | 2.98 ms | 2.73 ms | 1.09× | 504.5 ms | 0.006× |
+| `SetValue` 一次 → 读回一致 | **2.98 ms** | 3.51 ms | **0.85×** | 503.4 ms | 0.006× |
+| `Toggle` 后立刻读状态 | **2.54 ms** | 2.86 ms | **0.89×** | 504.3 ms | 0.005× |
+| 鼠标真实点击 → 计数 +1 | **2.69 ms** | **115 ms** | **0.02×** | 616 ms | 0.004× |
+
+两件事要分开说清：
+
+1. **老包开箱那 500 ms 不是 COM 慢，是它自己睡的**。`uiautomation` 的每个动作末尾都有一句 `time.sleep(waitTime)`，`waitTime` 默认 `OPERATION_WAIT_TIME = 0.5`（`InvokePattern.Invoke`、`TogglePattern.Toggle`、`ValuePattern.SetValue`、`Control.Click` 全都有）。界面 2 ms 就变完了，它照样睡到 500 ms。传 `waitTime=0` 拿掉这个睡眠，才是「老包的极限」——所以上表把两个口径都列出来，不拿 500 ms 说事。
+2. **去掉睡眠后两栈基本持平（0.72×~1.09×）**，赢的地方还是「少跑一趟 COM」：`Invoke` 调用 0.72×、`SetValue` 0.85×、`Toggle` 后立刻读 0.89×；`Toggle` 那 1.09× 在噪声区（逐轮 2.30/4.49/2.97 vs 2.89/2.73/2.73，区间重叠）。**唯一的大差在鼠标点击**：老包 `Control.Click` 默认 `simulateMove=True`，会分很多小步平滑移动光标、每步都睡，实测 110 ms 起步；本层 `input.click_center` 直接定位，2.7 ms。
+
+那「动作之后该等多久」怎么解决？老包的答案是猜一个固定时长，本层的答案是**等一个便宜的事实**（`spycore.uiapp.wait`）：
+
+```python
+from spycore.uiapp import actions, wait
+
+base = label.name                      # 动作前取基线
+actions.apply(button, actions.INVOKE)
+wait.wait_change(lambda: label.name, base)        # 返回实际等了多久，实测 ~0.5 ms
+
+actions.set_value(edit, 'abc')
+wait.wait_value(edit, 'abc')                      # 写值的配套，别 sleep
+```
+
+`wait_change` / `wait_value` 默认 `interval=0`（紧凑轮询，读一次缓存属性约 0.15 ms，不会打满 CPU）；超时抛 `UiaTimeout` 并在消息里带上耗时与轮询次数，不返回 `False` 让调用方去猜。所以「点一下并确认生效」是 2.5 ms 级，而不是 500 ms 级，慢界面照样等得到（`timeout` 默认 5 s，可调）。
+
+复跑：
+
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File bench\action_target.ps1     # 先起靶窗
+$env:PYTHONPATH='D:\ControlCatcher'; $env:PYTHONUTF8='1'
+.\.venv\Scripts\python.exe bench\action_latency.py --stack new --rounds 3 --out new.json
+D:\DoubaoOut\venv-orig\Scripts\python.exe bench\action_latency.py --stack old --old-nowait --rounds 3 --out old_nw.json
+D:\DoubaoOut\venv-orig\Scripts\python.exe bench\action_latency.py --stack old --rounds 3 --out old.json
+```
+
 ## 线程与 COM
 
 UIA 的 COM 对象不能跨套间传。spycore 的约定：
@@ -225,6 +271,7 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+- `0.2.11`：补上「动作层」这块一直没量的账，并把等待原语补齐。实测（`bench/action_latency.py` + `bench/action_target.ps1` WinForms 靶窗，3 轮 × 20 次取中位）——`uiautomation` 每个动作末尾硬睡 `OPERATION_WAIT_TIME = 0.5 s`，所以它**开箱**每次 Invoke/Toggle/SetValue 都是 503 ms 级；拿掉睡眠（`waitTime=0`）后两栈基本持平（Invoke 调用 0.72×、SetValue 0.85×、Toggle 后立刻读 0.89×、Toggle 1.09× 在噪声区），差别只在鼠标点击：老包 `Control.Click` 默认平滑移动光标 110 ms 起步，本层 2.7 ms。配套新增 `wait.wait_change(read, base)` / `wait.wait_value(element, expected)`：动作前取基线、动作后等它变，返回实际等待秒数、超时抛 `UiaTimeout`（消息带耗时与轮询次数），默认 `interval=0` 紧凑轮询——「点一下并确认生效」2.5 ms 级而不是 500 ms 级。README 新增「动作层：点一下到看见结果」一节（含两种口径的表与复跑命令），`bench/` 随包新增 `action_target.ps1` 与 `action_latency.py`，别人可以自己复跑。
 - `0.2.10`：第三方独立复核（WorkBuddy，对 0.2.9 轮子另建干净 venv、自写脚本）分级 **阻断 0 / 严重 0 / 建议 3**，三条全改：
   ① **结果消费段纳入保护**：`find_all` 原来在重试循环之外读 `found.Length` / `GetElement(i)`，一个「truthy 但坏掉」的数组会让裸 `ValueError('NULL COM pointer access')` 漏给调用方、只问 1 次。现在整段都在 `try` 里，NULL 一律算一次尝试（与「回 NULL 数组」「调用时抛 NULL」同口径），第 3 次仍 NULL 才抛 `UiaError`。
   ② **失败路径诊断收紧**：三次 NULL 的 `UiaError` 以前 `__cause__` 是 `None`，现在带上最后一次原始异常，便于分辨 provider 是「不给结果」还是「报错」；异常形态的文案从「只回 NULL」改成「只**抛** NULL COM pointer access」；NULL 判据从宽泛子串 `'NULL COM pointer' in str(exc)` 收紧为 comtypes 那条固定消息前缀匹配——`'upstream said: NULL COM pointer is deprecated'` 这类无关文案不再白重试三趟（实测 1 次就转 `UiaError` 且保留 cause）。

@@ -3,6 +3,7 @@
 
 单测一律注入假时钟，不真睡 —— 真睡的测试在 CI 上只会贡献抖动。
 """
+import time
 import unittest
 from unittest import mock
 
@@ -129,6 +130,61 @@ class AliveTests(unittest.TestCase):
             with self.assertRaises(UiaTimeout):
                 W.wait_gone(Stub(), timeout=0.2, interval=0.1,
                             clock=clk.clock, sleep=clk.sleep)
+
+
+class ActionWaitTests(unittest.TestCase):
+    """动作之后的等待：等一个便宜的事实，替代老包每个动作硬睡 0.5 s。"""
+
+    def test_wait_change_returns_elapsed(self):
+        clk = FakeClock()
+        state = {'n': 0}
+
+        def read():
+            state['n'] += 1
+            if state['n'] >= 3:
+                clk.now += 0.0005          # 第三次读本身花了 0.5 ms
+                return 'b'
+            return 'a'
+
+        elapsed = W.wait_change(read, 'a', timeout=1, interval=0.01,
+                                clock=clk.clock, sleep=clk.sleep)
+        self.assertEqual(state['n'], 3)
+        self.assertAlmostEqual(clk.sleeps[0], 0.01, places=6)
+        self.assertAlmostEqual(elapsed, 0.0205, places=6)   # 两睡 + 最后一次读
+
+    def test_wait_change_immediate_when_already_changed(self):
+        clk = FakeClock()
+        elapsed = W.wait_change(lambda: 'b', 'a', timeout=1, interval=0,
+                                clock=clk.clock, sleep=clk.sleep)
+        self.assertEqual(clk.sleeps, [])   # interval=0 紧凑轮询：一次就中，不睡
+        self.assertEqual(elapsed, 0.0)
+
+    def test_wait_change_times_out(self):
+        clk = FakeClock()
+        with self.assertRaises(UiaTimeout) as ctx:
+            W.wait_change(lambda: 'a', 'a', timeout=0.2, interval=0.1,
+                          clock=clk.clock, sleep=clk.sleep, what="计数变成 3")
+        self.assertIn('计数变成 3', str(ctx.exception))
+
+    def test_wait_value_matches_str(self):
+        clk = FakeClock()
+        state = {'n': 0}
+
+        def fake_get(el):
+            state['n'] += 1
+            return 'abc' if state['n'] >= 2 else ''
+
+        with mock.patch.object(W, '_value', side_effect=fake_get):
+            elapsed = W.wait_value(object(), 'abc', timeout=1, interval=0,
+                                   clock=clk.clock, sleep=clk.sleep)
+        self.assertEqual(state['n'], 2)
+        self.assertEqual(elapsed, 0.0)
+
+    def test_wait_value_compares_as_text(self):
+        # 调用方传数字 5 也要能等到 '5'：ValuePattern 读回来永远是字符串。
+        with mock.patch.object(W, '_value', return_value='5'):
+            W.wait_value(object(), 5, timeout=1, interval=0,
+                         clock=time.monotonic, sleep=time.sleep)
 
 
 if __name__ == '__main__':

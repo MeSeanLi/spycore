@@ -73,3 +73,47 @@ def wait_gone(element, timeout: float = 5.0, interval: float = 0.05, *,
     wait_until(lambda: not _alive(element), timeout, interval,
                clock=clock, sleep=sleep, what='控件消失')
     return True
+
+
+def wait_change(read, base, timeout: float = 5.0, interval: float = 0.0, *,
+                clock=time.monotonic, sleep=time.sleep, what: str = '值变化') -> float:
+    """等到 ``read()`` 变得**不等于** ``base``；返回实际等了多久（秒）。
+
+    这是「动作之后怎么等」的正解：动作之前取一次基线，动作之后等它变。
+
+        base = label.name
+        actions.apply(button, actions.INVOKE)
+        wait.wait_change(lambda: label.name, base)      # 实测约 0.5 ms
+
+    为什么重要：UIA 的 ``Invoke`` / ``Toggle`` / ``SetValue`` 都是异步的，返回时界面
+    还没变。老包 ``uiautomation`` 的做法是每个动作末尾硬睡 ``OPERATION_WAIT_TIME``
+    = 0.5 s —— 界面快也照睡，界面慢还不够。等一个**便宜的事实**替代猜时长，实测同一
+    件事从 503 ms 降到 2.5 ms 级（见 ``bench/action_latency.py`` 与 README
+    「动作层可达时间」）。
+
+    ``interval`` 默认 0（紧凑轮询）：读一次缓存属性约 0.15 ms，不会打满 CPU；
+    目标进程特别忙时给 ``0.005``~``0.01`` 让出时间片。谓词要便宜，别在里边建整树。
+    """
+    start = clock()
+    wait_until(lambda: read() != base, timeout, interval,
+               clock=clock, sleep=sleep, what=what)
+    return clock() - start
+
+
+def wait_value(element, expected, timeout: float = 5.0, interval: float = 0.0, *,
+               clock=time.monotonic, sleep=time.sleep) -> float:
+    """等到 ``ValuePattern`` 读回等于 ``expected``；返回实际等了多久（秒）。
+
+    写值的配套：``actions.set_value(edit, 'abc')`` 之后调它，而不是 ``sleep(0.1)``。
+    """
+    want = str(expected)
+    start = clock()
+    wait_until(lambda: _value(element) == want, timeout, interval,
+               clock=clock, sleep=sleep, what=f'值变成 {want!r}')
+    return clock() - start
+
+
+def _value(element) -> str:
+    from .actions import get_value
+    return get_value(element)
+

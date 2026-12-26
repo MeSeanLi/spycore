@@ -24,6 +24,8 @@ Copy-Item "$src\bench\bench_ab.py" "$dst\bench\bench_ab.py" -Force
 Copy-Item "$src\bench\api_ab.py" "$dst\bench\api_ab.py" -Force
 Copy-Item "$src\bench\api_tour.py" "$dst\bench\api_tour.py" -Force
 Copy-Item "$src\bench\live_cache_check.py" "$dst\bench\live_cache_check.py" -Force
+Copy-Item "$src\bench\action_target.ps1" "$dst\bench\action_target.ps1" -Force
+Copy-Item "$src\bench\action_latency.py" "$dst\bench\action_latency.py" -Force
 
 Get-ChildItem "$dst\tests\*.py" -ErrorAction SilentlyContinue | Remove-Item -Force
 foreach ($t in $tests) {
