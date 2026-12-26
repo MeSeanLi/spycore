@@ -410,6 +410,48 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+### 0.2.23（2026-12-26）
+
+老包只有「点一下、敲键盘」：鼠标中键、滚轮、拖放、取色、截图都没有，用的人自己
+拼 `pyautogui` / `PIL.ImageGrab`，多装两三个依赖还得自己管 DPI。这一版把这层补齐，
+**仍然只依赖 ctypes**。
+
+```python
+from spycore.uiapp import input, capture
+
+input.click(400, 300, button='middle')        # 中键（关标签页、CAD 平移）
+input.wheel(-3)                               # 向下滚 3 格（负值，一格 120）
+input.wheel(2, x=400, y=300)                  # 先移到该点再滚（不给坐标就不动光标）
+input.wheel(1, horizontal=True)               # 横向滚（表格横滚、触摸板左右滑）
+input.drag((100, 100), (600, 500), steps=20)   # 拖放：按下 → 分步移动 → 抬起
+input.pixel_color(960, 540)                    # (r, g, b)；屏幕外返回 None
+
+shot = capture.grab((0, 0, 1920, 1080))       # 截屏幕一块
+shot = capture.grab()                         # 截整块虚拟桌面（多屏一起）
+shot = capture.grab_window(win)                # 截窗口，被遮住也拿得到内容
+shot.pixel(10, 20)                             # 图内坐标取色 (r, g, b)
+shot.color_at(970, 560)                        # 屏幕坐标取色
+capture.save_bmp(shot, r'D:\DoubaoOut\evidence.bmp')
+```
+
+几条口径，都是实测：
+
+| 口径 | 结果 | 说明 |
+|---|---|---|
+| `drag` 的「抬起」 | **必定发出** | `finally` 里补发；中途移动炸了也不会让系统停在「左键按住」 |
+| `wheel` 负值 | 补码写 `mouseData` | 不 `& 0xFFFFFFFF` 的话 ctypes 直接抛，向下滚永远用不了 |
+| `grab` vs `pixel_color` | 三个采样点逐点一致 | 两条取色路径对得上，说明颜色没串通道 |
+| `grab_window` | 420×220 窗口 **33.4 ms** | 被遮挡有效；最小化时部分窗口返回全黑（provider 不画），本函数不替你还原窗口 |
+| `grab` 同尺寸 | **33.3 ms** | 与 `PrintWindow` 基本同价，都受 GDI 整块拷贝限制 |
+| `pixel_color` | 2.7 ~ 34 ms | 测量时本机另有一路训练任务在跑，按上界看 |
+| `save_bmp` | 24 位无压缩，**不依赖 Pillow** | 每行 4 字节对齐、底行在前、BGR 通道 |
+
+> 一个被测试当场抓住的真 bug：第一版 `bmp_bytes` 通道写成了 RGB，存出来的图红蓝
+> 互换。单测 `test_bottom_row_written_first_bgr_order` 把「底行在前 + BGR」两件事
+> 钉死，以后再动这块会立刻红。
+
+门禁：`1369 passed / 29 skipped / 323 subtests`（新增 21 条单测）、`pyflakes spycore` 干净。
+
 ### 0.2.22（2026-12-26）
 
 按第三方独立复核（2026-12-26 那份，0 阻断 / 0 严重 / 4 建议）里「普通使用者最先撞上的缺口」补三组能力。

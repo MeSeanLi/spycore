@@ -19,6 +19,7 @@ import time
 from ctypes import wintypes
 
 user32 = ctypes.WinDLL('user32', use_last_error=True)
+gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -36,6 +37,13 @@ MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
 MOUSEEVENTF_RIGHTDOWN = 0x0008
 MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x1000
+
+#: 一格滚轮 = 120（Windows 的 WHEEL_DELTA）。
+WHEEL_DELTA = 120
 
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
@@ -92,8 +100,15 @@ def _send(*inputs: _INPUT) -> None:
 
 
 def _mouse(flags: int, dx: int = 0, dy: int = 0, data: int = 0) -> _INPUT:
+    """组一个鼠标事件。``data`` 先按 32 位无符号收敛。
+
+    滚轮向下是**负** delta，而 ``mouseData`` 是 ``DWORD``：直接把 -120 塞进
+    ctypes 会抛 ``ArgumentError``（超出取值范围），所以统一 ``& 0xFFFFFFFF``
+    转成补码。这跟 Win32 里 ``(DWORD)-120`` 是同一件事。
+    """
     return _INPUT(type=INPUT_MOUSE,
-                  u=_INPUTUNION(mi=_MOUSEINPUT(dx=dx, dy=dy, mouseData=data,
+                  u=_INPUTUNION(mi=_MOUSEINPUT(dx=dx, dy=dy,
+                                               mouseData=int(data) & 0xFFFFFFFF,
                                                dwFlags=flags, time=0,
                                                dwExtraInfo=None)))
 
@@ -241,10 +256,11 @@ def click(x: int, y: int, *, button: str = 'left', count: int = 1,
     —— 注意老包 ``Click()`` 把 ``0.05`` **写死**，`waitTime=0` 也去不掉，这是它
     每次点击比本层多出 50 ms 的原因。
     """
-    if button not in ('left', 'right'):
+    if button not in ('left', 'right', 'middle'):
         raise ValueError(f'不支持的按键 {button!r}')
-    down, up = ((MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) if button == 'left'
-                else (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP))
+    down, up = {'left': (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+                'right': (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+                'middle': (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)}[button]
     nx, ny = normalize(x, y)
     if human is None:
         human = HUMAN_LIKE
@@ -288,6 +304,99 @@ def click_center(rect, *, button: str = 'left', count: int = 1,
 
 
 # ---------------------------------------------------------------------- 键盘
+
+
+def wheel(clicks: int, x: int | None = None, y: int | None = None, *,
+          horizontal: bool = False) -> None:
+    """滚轮：``clicks`` 正数向上/向右，负数向下/向左；一格 = 1。
+
+    给了 ``x, y`` 就先把光标移过去（先移后滚，事件才落在目标下），否则滚当前
+    光标位置下的窗口 —— 与真实鼠标一致。``horizontal=True`` 走横滚
+    （``MOUSEEVENTF_HWHEEL``，Win Vista 起支持；部分老程序不响应）。
+
+    老包没有对等件（它的 ``Control.Scroll`` 只在有 ScrollPattern 的控件上有效），
+    有些窗口/列表根本不实现 ScrollPattern，只有滚轮事件能动 —— 这就是它的用途。
+    """
+    clicks = int(clicks)
+    if not clicks:
+        raise ValueError('clicks 不能为 0')
+    if x is not None and y is not None:
+        move_to(int(x), int(y))
+    flags = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
+    _send(_mouse(flags, 0, 0, clicks * WHEEL_DELTA))
+
+
+def drag(start: tuple[int, int], end: tuple[int, int], *, button: str = 'left',
+         steps: int = 0, human: bool | None = None) -> None:
+    """从 ``start`` 拖到 ``end``（物理像素）：按下 → 走 → 抬起。
+
+    ``steps`` 是中间移动的分段数：0 表示「按下后直接跳到位再抬起」（最快，多数
+    自绘列表的拖拽都吃这一套）；拖到自绘控件（画板、时间轴、可拖动排序列表）
+    上时给 8~20，让它收到 ``WM_MOUSEMOVE`` 序列 —— 一次性跳到位会被当成「没移」。
+
+    ``human=None`` 跟随全局拟人化开关（会走缓动曲线，代价几十毫秒级）；
+    拖拽本身对轨迹敏感，所以这里**不**默认开。
+
+    失败安全：中途抛异常也一定补一次「抬起」——否则整个系统会停在「左键按住」
+    状态，用户手动也点不动，这是这类脚本最容易造成的现场事故。
+    """
+    if button not in ('left', 'right', 'middle'):
+        raise ValueError(f'不支持的按键 {button!r}')
+    down, up = {'left': (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+                'right': (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+                'middle': (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)}[button]
+    sx, sy = int(start[0]), int(start[1])
+    ex, ey = int(end[0]), int(end[1])
+    nx, ny = normalize(sx, sy)
+    if human is None:
+        human = HUMAN_LIKE
+    if human:
+        _move_human(sx, sy)
+    move_to(sx, sy)
+    _send(_mouse(down, nx, ny))
+    try:
+        steps = max(0, int(steps))
+        if steps == 0:
+            move_to(ex, ey)
+        else:
+            for index in range(1, steps + 1):
+                move_to(sx + (ex - sx) * index // steps,
+                        sy + (ey - sy) * index // steps)
+    finally:
+        _send(_mouse(up, *normalize(ex, ey)))
+
+
+def pixel_color(x: int, y: int) -> tuple[int, int, int] | None:
+    """取屏幕上某点的颜色 ``(r, g, b)``；坐标不在任何显示器上返回 None。
+
+    走 ``GetDC(0) + GetPixel``：不需要 UIA，也不需要目标进程配合，被别的
+    窗口盖住时读到的是**看得见的那一层**（这正是「取色」的语义）。
+    坐标落在所有显示器之外返回 ``None``（先按虚拟屏幕矩形判，不依赖 GDI 的
+    ``CLR_INVALID`` —— 那个在现代 Windows 上不可靠）。要判断「这个
+    控件显示成什么颜色」用它，比去读 ``BoundingRectangle`` 猜靠谱。
+
+    DPI 注意：入参是物理像素，本层全程 Per-Monitor V2 感知（``runtime`` 里设过），
+    与 ``rect`` / ``click`` 同一套坐标。
+    """
+    x = int(x)
+    y = int(y)
+    # 先自己判边界：Win8 之后 GetPixel 对桌面外的点**不一定**返回 CLR_INVALID，
+    # 本机实测 (-90000, -90000) 拿回 0x00FFFFFF（纯白）。只靠 CLR_INVALID 判断会把
+    # 「屏幕外」当「这块是白的」交给上层，比报错更难查。
+    left, top, width, height = virtual_screen()
+    if not (left <= x < left + width and top <= y < top + height):
+        return None
+    hdc = user32.GetDC(None)
+    if not hdc:
+        return None
+    try:
+        color = gdi32.GetPixel(hdc, x, y)
+    finally:
+        user32.ReleaseDC(None, hdc)
+    if color == 0xFFFFFFFF:              # CLR_INVALID
+        return None
+    value = int(color)
+    return value & 0xFF, (value >> 8) & 0xFF, (value >> 16) & 0xFF
 
 
 def parse_keys(text: str) -> list[tuple[str, str]]:

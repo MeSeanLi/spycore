@@ -97,3 +97,17 @@ with quick.com_apartment():          # 起一个 STA 线程并持有 runtime
 - `prime_subtree()`：一次子树缓存，之后 `children()` 走本地结构展开。
 - `summary()` / `identify()`：一次性拿身份摘要，给日志和归因用。
 - 明确的降级可见性：provider 拒绝缓存请求会给 `RuntimeWarning`，不装成正常。
+- `input.wheel(clicks, x=None, y=None, *, horizontal=False)`：滚轮（老包完全没有）。
+  一格 = 120，负值向下/向左；不给坐标就不动光标。**负值必须走补码**，否则 ctypes 抛。
+- `input.click(..., button='middle')`：中键（关标签页、CAD 平移）。
+- `input.drag(start, end, *, button='left', steps=0, human=None)`：拖放。`steps=0`
+  直接两点；`steps>=2` 分步移动（插件/画布类拖拽认路径，一次瞬移常被丢）。
+  抬起在 `finally` 里补发，中途出错也不会把系统留在「按住」状态。
+- `input.pixel_color(x, y)`：屏幕取色 `(r, g, b)`，用的是**看得见的那一层**；
+  判断「控件画成什么颜色」比读 `BoundingRectangle` 猜靠谱。屏幕外返回 `None`。
+- `capture.grab(rect=None)` / `capture.grab_window(win)`：截图，返回 `Shot`
+  （`.width/.height/.pixel/.color_at/.to_rgb/.save`）。`grab_window` 走
+  `PrintWindow` + `PW_RENDERFULLCONTENT`，被别的窗口盖住也拿得到内容；窗口最小化时
+  某些程序返回全黑，本层**不**替你还原窗口（会改桌面状态）。
+- `capture.bmp_bytes(shot)` / `capture.save_bmp(shot, path)`：24 位 BMP 存盘，
+  **不引入 Pillow**。要 PNG 在外面自己转 —— 本包不把图像库变成依赖。

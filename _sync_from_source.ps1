@@ -14,6 +14,7 @@ $tests = @(
     'test_wait_primitives.py', 'test_window_helpers.py', 'test_probe_gone.py',
     'test_find_depth.py', 'test_migration_doc.py', 'test_version_meta.py',
     'test_wait_search_nav.py', 'test_nav_props_live.py',
+    'test_action_extras.py', 'test_capture_live.py',
     '__init__.py'
 )
 
