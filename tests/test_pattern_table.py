@@ -264,6 +264,33 @@ class TypedPattern(unittest.TestCase):
         with self.assertRaises(UiaError):
             el.pattern(10000)
 
+    def test_accepts_name_and_translates_to_id(self):
+        # 手写 pattern('Invoke') 是自然写法；以前 str 被直接丢给 comtypes，
+        # 报的是 "argument 1: TypeError: 'str' object cannot be interpreted
+        # as an integer"（2026-12-27 实测踩到）。
+        raw = self._RawPat(result='TYPED')
+        el = self._el(self._RawEl(raw), module=types.SimpleNamespace(**{'IUIAutomationInvokePattern': 'ITF'}))
+        self.assertEqual(el.pattern('Invoke'), 'TYPED')
+        self.assertEqual(el._raw.got, [10000])
+        self.assertEqual(raw.qi, ['ITF'])
+
+    def test_name_and_id_share_one_cache_slot(self):
+        raw = self._RawPat(result='TYPED')
+        el = self._el(self._RawEl(raw), module=types.SimpleNamespace(**{'IUIAutomationInvokePattern': 'ITF'}))
+        el.pattern('Invoke')
+        el.pattern(10000)
+        el.pattern('Invoke')
+        self.assertEqual(el._raw.got, [10000])     # 只跨进程问一次
+
+    def test_unknown_name_raises_with_available_names(self):
+        el = self._el(self._RawEl())
+        with self.assertRaises(UiaError) as ctx:
+            el.pattern('Invok')
+        msg = str(ctx.exception)
+        self.assertIn('Invok', msg)
+        self.assertIn('Invoke', msg)               # 列出可用名，便于当场改正
+        self.assertEqual(el._raw.got, [])          # 不去撞注定失败的往返
+
 
 class InterfaceName(unittest.TestCase):
     def test_plain(self):

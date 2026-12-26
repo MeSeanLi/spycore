@@ -18,7 +18,7 @@ import warnings
 
 from .errors import (UiaAccessDenied, UiaError, UiaPatternUnsupported, UiaStale,
                      UiaWrongThread, classify, is_no_clickable_point, is_null_pointer)
-from .patterns import PATTERN_IDS, interface_name
+from .patterns import PATTERN_IDS, interface_name, pattern_id as pattern_id_of
 from .props import (EXTRA_PROPERTY_IDS, PID_IS_CONTROL_ELEMENT,
                     PID_NATIVE_WINDOW_HANDLE, PROPERTY_IDS,
                     control_type_id, control_type_legacy_name, control_type_name,
@@ -734,8 +734,11 @@ class Element:
         raw = _alive(found)
         return None if raw is None else Element(self._runtime, raw, cached=cached)
 
-    def pattern(self, pattern_id: int, interface=None, *, typed: bool = True):
+    def pattern(self, pattern_id: int | str, interface=None, *, typed: bool = True):
         """取一个 Pattern，拿不到就返回 None。
+
+        ``pattern_id`` 收 int（``PatternId``）也收名字（``'Invoke'``、``'Text'``）；
+        名字拼错抛 :class:`UiaError` 并列出可用名（不把 str 直接丢给 comtypes）。
 
         ``GetCurrentPattern`` 对不支持的 Pattern 会抛 NULL 指针（实测 EMC 的 TabItem
         就是这样），这不是错误，是能力边界。需要强类型时传 ``interface``。
@@ -751,6 +754,16 @@ class Element:
         撞一次注定失败的往返。控件真的换了能力时调 :meth:`clear_patterns`。
         """
         self._guard_thread()
+        if isinstance(pattern_id, str):
+            # 名字也收：手写 'Invoke' 是自然的写法，但 comtypes 的
+            # GetCurrentPattern 只认 int —— 直接把 str 丢进去，调用方看到的
+            # 是一句 "argument 1: TypeError: 'str' object cannot be interpreted
+            # as an integer"，跟「名字对不对」毫无关系（2026-12-27 实测踩到）。
+            name = pattern_id
+            pattern_id = pattern_id_of(name)
+            if not pattern_id:
+                raise UiaError(f'未知 Pattern 名 {name!r}（可用 '
+                               f'{"、".join(PATTERN_IDS)}）', op='get_pattern')
         cache = getattr(self, '_patterns', None)
         key = (pattern_id, typed, interface)
         if cache is not None:
