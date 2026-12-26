@@ -106,6 +106,25 @@ def classify(exc: BaseException, *, op: str = '', detail: str = '') -> UiaError:
     return kind(f'{detail or hint}', hresult=code, op=op)
 
 
+def is_no_clickable_point(exc: BaseException) -> bool:
+    """这个异常是不是「拿不到可点击的点」——询问型探针应当据此回 ``None``。
+
+    两条 HRESULT 都算，实测来源（本机真机，2026-12-26）：
+
+    * ``0x80040202`` ``UIA_E_NOCLICKABLEPOINT``：provider 明确说没有可点位置
+      （离屏控件、虚拟化列表项）。
+    * ``0x80040201`` ``UIA_E_ELEMENTNOTAVAILABLE``：问的是**窗口元素本身**
+      时 resource monitor 的 provider 就回这条（``clickable_point()`` 原样抛成
+      ``UiaStale``，与「拿不到返回 None」的契约打架，干净 venv 冒烟抓到的）。
+
+    注意这条判据只给 ``Element.clickable_point`` 用：同一条 HRESULT 在
+    ``name`` / ``rect`` 那些读属性的路径上仍按「元素已失效」抛 ``UiaStale``，
+    不许拿它把失效探测吞成正常值。
+    """
+    code = _hresult_of(exc)
+    return code in (0x80040201, 0x80040202)
+
+
 def is_null_pointer(exc: BaseException) -> bool:
     """comtypes 把「NULL 指针」当 ValueError 抛，而不是返回 None。
 

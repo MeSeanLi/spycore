@@ -164,6 +164,31 @@ def main():
             token = try_api('screen.pin_thread_dpi_awareness', screen.pin_thread_dpi_awareness)
             try_api('screen.restore_thread_dpi_awareness', lambda: screen.restore_thread_dpi_awareness(token))
 
+            # ---- quick 的点/句柄/焦点/判等探针（0.2.13 补的老包 API 面）
+            #      这些是「文档里写着、真机一炸」的高危区：provider 对空指针、
+            #      屏外点、无点可点的元素各有各的怪脾气，必须真机走一遍。
+            tour_pt = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+            try_api('quick.element_from_point',
+                    lambda: quick.identify(quick.element_from_point(*tour_pt)))
+            try_api('quick.element_from_point(屏外 → None)',
+                    lambda: quick.element_from_point(-99999, -99999))
+            hwnd_tour = window.hwnd_of(win)
+            try_api('quick.element_from_handle',
+                    lambda: quick.identify(quick.element_from_handle(hwnd_tour)))
+            try_api('quick.element_from_handle(0 → None)',
+                    lambda: quick.element_from_handle(0))
+            try_api('quick.element_from_cursor',
+                    lambda: type(quick.element_from_cursor()).__name__)
+            try_api('quick.focused_element',
+                    lambda: type(quick.focused_element()).__name__)
+            try_api('quick.peek_at_point（任意线程可调）',
+                    lambda: quick.peek_at_point(*tour_pt))
+            try_api('quick.peek_at_cursor', lambda: quick.peek_at_cursor())
+            try_api('Element.same(自己)', lambda: win.same(win))
+            try_api('Element.same(None → False)', lambda: win.same(None))
+            try_api('Element.clickable_point',
+                    lambda: type(win.clickable_point()).__name__)
+
             # ---- 最后真关窗
             try_api('window.close', lambda: window.close(win))
     finally:

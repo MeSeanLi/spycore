@@ -44,6 +44,9 @@ def build_new():
     win = root.find_first(scope=SCOPE_CHILDREN, name=WINDOW)
     if win is None:
         raise SystemExit('新版：找不到资源监视器窗口')
+    rect = win.rect or (0, 0, 200, 200)
+    point = ((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2)
+    same_pair = [win, root.find_first(scope=SCOPE_CHILDREN, name=WINDOW)]
 
     def tree_count():
         from spycore.uiapi.walk import build_tree
@@ -110,6 +113,10 @@ def build_new():
             win.is_offscreen, win.is_keyboard_focusable, win.has_focus, win.runtime_id),
         'find_child': lambda: win.find_first(scope=SCOPE_CHILDREN, name=CHILD_NAME),
         'find_desc': lambda: win.find_first(scope=SCOPE_DESCENDANTS, name=DEEP_NAME),
+        'from_point': lambda: quick.element_from_point(*point),
+        'focused': lambda: quick.focused_element(),
+        'clickable': lambda: win.clickable_point(),
+        'same': lambda: same_pair[0].same(same_pair[1]),
         'pattern': lambda: win.pattern(10009),
         'text': None,
         'tree': tree_count,
@@ -126,6 +133,9 @@ def build_old():
     win = auto.WindowControl(searchDepth=1, Name=WINDOW)
     if not win.Exists(0, 0):
         raise SystemExit('老包：找不到资源监视器窗口')
+    rect = win.BoundingRectangle
+    point = ((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+    same_pair = [win, auto.WindowControl(searchDepth=1, Name=WINDOW)]
 
     def find_top():
         c = auto.WindowControl(searchDepth=1, Name=WINDOW)
@@ -224,6 +234,10 @@ def build_old():
             win.IsOffscreen, win.IsKeyboardFocusable, win.HasKeyboardFocus, win.GetRuntimeId()),
         'find_child': find_child,
         'find_desc': find_desc,
+        'from_point': lambda: auto.ControlFromPoint(*point),
+        'focused': lambda: auto.GetFocusedControl(),
+        'clickable': lambda: win.GetClickablePoint(),
+        'same': lambda: auto.ControlsAreSame(same_pair[0], same_pair[1]),
         'pattern': lambda: win.GetPattern(auto.PatternId.WindowPattern),
         'text': None,
         'tree': tree_count,
@@ -243,6 +257,10 @@ SCENARIOS = [
     ('props16', '16 个属性各读一次', 20),
     ('find_child', '子级里按 name 找一个', 100),
     ('find_desc', '后代里按 name 找一个', 20),
+    ('from_point', '屏幕坐标反查元素', 60),
+    ('focused', '取焦点元素', 60),
+    ('clickable', '取可点击点', 60),
+    ('same', '判两个元素是否同一个', 100),
     ('pattern', '取 WindowPattern', 200),
     ('pat_expand', '读展开状态（ExpandCollapse）', 200),
     ('pat_scroll', '读滚动位置（Scroll）', 200),

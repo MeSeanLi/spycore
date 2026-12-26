@@ -16,7 +16,7 @@ import threading
 
 import comtypes
 
-from .element import Element
+from .element import Element, _alive
 from .runtime import drop_thread_runtime, thread_runtime
 
 # 本线程套间嵌套层数。``com_apartment()`` 可嵌套，但**只有最外层退出**才放掉本
@@ -96,6 +96,126 @@ def root_children() -> list[Element]:
     return root_element().children(cached=False)
 
 
+def identify(el: Element) -> dict:
+    """把一个元素压成纯数据 ``{type, name, aid, class_name, runtime_id}``。
+
+    纯数据才能跨线程、跨进程传；任何一个字段读失败只影响它自己（空串）。
+    顶层枚举、点位探测、句柄探测都用这一份口径。
+    """
+    return {'type': _quiet(lambda: el.control_type_name),
+            'name': _quiet(lambda: el.name),
+            'aid': _quiet(lambda: el.automation_id),
+            'class_name': _quiet(lambda: el.class_name),
+            'runtime_id': _quiet(lambda: el.runtime_id)}
+
+
+# ---------------------------------------------------------------- 按点位 / 句柄取元素
+#
+# 两种契约，别混：
+#   * ``element_from_*`` 返回**活的 Element**，和 :func:`root_element` 同一个约定 ——
+#     必须在当前线程的 COM 上下文里（``with com_apartment():`` 或会话工作线程），
+#     出了上下文对象就作废。要长期持有先 ``identify()`` 取数据。
+#   * ``peek_at_*`` 自带 COM 上下文、返回**纯数据**，任何线程都能调，问完就放。
+
+def element_from_point(x: int, y: int) -> Element | None:
+    """屏幕坐标 ``(x, y)`` 处的元素（老库 ``ControlFromPoint``）。需在当前线程 COM 上下文里用。
+
+    返回的是**最顶层命中**（UIA 的 ``ElementFromPoint``），可能是子控件也可能是窗口本身；
+    不可见/点在桌面空白处返回 ``None``。一次跨进程调用，比「先枚举窗口再逐个搜」便宜得多。
+
+    坐标在虚拟屏之外直接 ``None``：UIA 对屏外点会回**主屏桌面根**，那是假命中
+    （老库照单全收，``ControlFromPoint(-1, -1)`` 会给你桌面根）。
+
+    点解析原语不在本文件：真正发 ``ElementFromPoint`` 的地方只有
+    :func:`spycore.uiapi.session.element_at_point` 和老链漏斗 ``live_access``，
+    由 ``tests/test_atomic_policy.py`` 的 ``FunnelGuard`` 扫源码守住 ——
+    这里只是库层的薄封装（屏内判定 + 转调）。
+    """
+    from spycore.uiapi.session import element_at_point   # 局部导入：不给 import quick 加依赖
+    from .screen import contains_point
+
+    x, y = int(x), int(y)
+    if not contains_point(x, y):
+        return None
+    return element_at_point(thread_runtime(), x, y)
+
+
+def element_from_cursor() -> Element | None:
+    """当前光标下的元素（老库 ``ControlFromCursor``）。需在当前线程 COM 上下文里用。"""
+    pos = _cursor_pos()
+    if pos is None:
+        return None
+    return element_from_point(*pos)
+
+
+def element_from_handle(hwnd: int) -> Element | None:
+    """窗口句柄对应的元素（老库 ``ControlFromHandle``）。需在当前线程 COM 上下文里用。
+
+    手上已有 HWND（``FindWindow``、进程主窗口、捕获到的窗口控件）时，这是拿到元素最快的一步：
+    一次跨进程调用，不用从桌面往下搜。句柄失效返回 ``None``。
+    """
+    if not hwnd:
+        return None
+    rt = thread_runtime()
+    try:
+        raw = rt.uia.ElementFromHandle(int(hwnd))
+    except Exception as exc:                  # noqa: BLE001
+        from .errors import is_null_pointer
+        if is_null_pointer(exc):
+            return None
+        raise
+    raw = _alive(raw)
+    return None if raw is None else Element(rt, raw)
+
+
+def focused_element() -> Element | None:
+    """当前键盘焦点元素（老库 ``GetFocusedControl``）。需在当前线程 COM 上下文里用。"""
+    rt = thread_runtime()
+    try:
+        raw = rt.uia.GetFocusedElement()
+    except Exception as exc:                  # noqa: BLE001
+        from .errors import is_null_pointer
+        if is_null_pointer(exc):
+            return None
+        raise
+    raw = _alive(raw)
+    return None if raw is None else Element(rt, raw)
+
+
+def peek_at_point(x: int, y: int) -> dict | None:
+    """自带 COM 上下文的点探：返回 :func:`identify` 的纯数据，任意线程可调。"""
+    try:
+        with com_apartment():
+            el = element_from_point(x, y)
+            return None if el is None else identify(el)
+    except Exception:                         # noqa: BLE001  探一下失败就当没探到
+        return None
+
+
+def peek_at_cursor() -> dict | None:
+    """自带 COM 上下文的「光标下是什么」：纯数据，任意线程可调。"""
+    pos = _cursor_pos()
+    if pos is None:
+        return None
+    return peek_at_point(*pos)
+
+
+def _cursor_pos() -> tuple[int, int] | None:
+    import ctypes
+    from ctypes import wintypes
+
+    class _P(ctypes.Structure):
+        _fields_ = [('x', wintypes.LONG), ('y', wintypes.LONG)]
+
+    point = _P()
+    try:
+        if not ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+            return None
+    except Exception:                         # noqa: BLE001
+        return None
+    return int(point.x), int(point.y)
+
+
 def top_level() -> list[dict]:
     """一次问完顶层窗口的身份：``[{type, name, aid, class_name, runtime_id}]``。
 
@@ -112,11 +232,7 @@ def top_level() -> list[dict]:
     try:
         with com_apartment():
             for el in root_children():
-                out.append({'type': _quiet(lambda: el.control_type_name),
-                            'name': _quiet(lambda: el.name),
-                            'aid': _quiet(lambda: el.automation_id),
-                            'class_name': _quiet(lambda: el.class_name),
-                            'runtime_id': _quiet(lambda: el.runtime_id)})
+                out.append(identify(el))
     except Exception:
         return []
     return out
@@ -137,11 +253,7 @@ def find_top_window(title: str) -> dict | None:
                                             name=title)
             if hit is None:
                 return None
-            return {'type': _quiet(lambda: hit.control_type_name),
-                    'name': _quiet(lambda: hit.name),
-                    'aid': _quiet(lambda: hit.automation_id),
-                    'class_name': _quiet(lambda: hit.class_name),
-                    'runtime_id': _quiet(lambda: hit.runtime_id)}
+            return identify(hit)
     except Exception:
         return None
 

@@ -17,7 +17,7 @@ import time
 import warnings
 
 from .errors import (UiaAccessDenied, UiaError, UiaPatternUnsupported, UiaStale,
-                     UiaWrongThread, classify, is_null_pointer)
+                     UiaWrongThread, classify, is_no_clickable_point, is_null_pointer)
 from .patterns import PATTERN_IDS, interface_name
 from .props import (PID_IS_CONTROL_ELEMENT, PID_NATIVE_WINDOW_HANDLE, PROPERTY_IDS,
                     control_type_legacy_name, control_type_name, default_for, live_value,
@@ -369,6 +369,51 @@ class Element:
             if is_null_pointer(exc):
                 return 0
             raise self._translate(exc, 'get_live', detail='hwnd') from exc
+
+    # ---------------------------------------------------------------- 判等 / 命中点
+
+    def same(self, other: 'Element | None') -> bool:
+        """两个元素是不是同一个 UIA 元素（老库 ``ControlsAreSame``）。
+
+        交给 ``CompareElements`` 而不是比 ``runtime_id``：跨进程回来的两份代理量，
+        RuntimeId 相等不等于同一元素（元素被重建过就是另一个了），比下去会把
+        「换了身的同一位置」误判成命中。``other=None`` 一律 False。
+
+        别拿它当 ``refind()`` 用：它只回答「这两份引用是不是同一个」，不重新搜索。
+        """
+        if other is None:
+            return False
+        self._guard_thread()
+        return bool(self._runtime.compare_elements(self._raw, other.raw))
+
+    def clickable_point(self) -> tuple[int, int] | None:
+        """provider 认可的一个「可点中的点」；不给点返回 None（老库 ``GetClickablePoint``）。
+
+        和 ``rect`` 的区别：虚拟化列表项、离屏元素、被遮挡的部分，``rect`` 可能给出
+        空矩形或落在别的控件上，而 provider 仍能指出一个真正命中自己的点。
+        拿不到点（provider 不支持）返回 None，由调用方退回 ``rect`` 中心。
+
+        这是**询问型探针，不抛「元素不可用」**：窗口元素、刚被销毁的控件、
+        没有可点区域的容器，provider 一律回 ``UIA_E_ELEMENTNOTAVAILABLE``
+        (``0x80040201``，本机真机实测资源监视器窗口就是这条)——那正是
+        「拿不到点」，按契约返回 ``None``。真接不住的情况（跨套间、
+        参数错误）仍然抛翻译后的 ``UiaError``。
+        """
+        try:
+            got = self._raw.GetClickablePoint()
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc) or is_no_clickable_point(exc):
+                return None
+            raise self._translate(exc, 'get_live', detail='clickable_point') from exc
+        # comtypes 的返回形状见过两种：(POINT, VARIANT_BOOL) 与裸 POINT
+        if isinstance(got, tuple) and len(got) == 2 and hasattr(got[0], 'x'):
+            point, ok = got
+            if not int(ok):
+                return None
+            got = point
+        if not hasattr(got, 'x'):
+            return None
+        return int(got.x), int(got.y)
 
     # ---------------------------------------------------------------- 父链
 

@@ -991,3 +991,264 @@ def test_com_apartment_nested_drops_runtime_only_at_outermost(monkeypatch):
         assert drops == [], '内层退出不该 drop_thread_runtime'
     assert drops == [1], '最外层退出必须 drop_thread_runtime'
     assert len(inits) == 2
+
+
+# ---------------------------------------------------------------- 判等 / 可点 / 点位
+#
+# 0.2.13 补的三个「老包有、我们没有」的入口：same()、clickable_point()、
+# 以及 quick 里的 element_from_point / element_from_handle / focused_element。
+# 它们都是只读探针，不改任何既有判级/匹配语义，所以只在边界上钉行为：
+# NULL 一律归一成 None/False，绝不把「拿不到」当成真结果。
+
+
+class _Pt:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+class _RawWithPoint:
+    def __init__(self, got=None, exc=None):
+        self._got = got
+        self._exc = exc
+        self.calls = 0
+
+    def GetClickablePoint(self):
+        self.calls += 1
+        if self._exc is not None:
+            raise self._exc
+        return self._got
+
+
+def _el(raw, runtime=None):
+    from spycore.uiapp.element import Element
+
+    return Element(runtime or FakeRuntime(), raw, cached=False)
+
+
+def test_same_uses_compare_elements_not_runtime_id():
+    from spycore.uiapp.element import Element
+
+    seen = []
+
+    class RT(FakeRuntime):
+        def compare_elements(self, a, b):
+            seen.append((a, b))
+            return a is b
+
+    left_raw, right_raw = object(), object()
+    left = Element(RT(), left_raw, cached=False)
+    assert left.same(Element(left._runtime, left_raw, cached=False)) is True
+    assert left.same(Element(left._runtime, right_raw, cached=False)) is False
+    assert seen, 'same() 没有走 CompareElements'
+
+
+def test_same_with_none_is_false_and_never_touches_com():
+    calls = []
+
+    class RT(FakeRuntime):
+        def compare_elements(self, a, b):
+            calls.append((a, b))
+            return True
+
+    el = _el(object(), RT())
+    assert el.same(None) is False
+    assert calls == []
+
+
+def test_clickable_point_reads_provider_point():
+    el = _el(_RawWithPoint((_Pt(228, 223), True)))
+    assert el.clickable_point() == (228, 223)
+
+
+def test_clickable_point_false_flag_is_none_not_zero():
+    """provider 明确说「没点」时必须是 None，不能退化成 (0, 0) 去点屏幕左上角。"""
+    assert _el(_RawWithPoint((_Pt(0, 0), False))).clickable_point() is None
+
+
+def test_clickable_point_accepts_bare_point():
+    assert _el(_RawWithPoint(_Pt(7, 9))).clickable_point() == (7, 9)
+
+
+def test_clickable_point_null_pointer_is_none():
+    assert _el(_RawWithPoint(exc=ValueError('NULL COM pointer access'))).clickable_point() is None
+
+
+class _FakeUia:
+    def __init__(self, raw=None, exc=None):
+        self.raw = raw
+        self.exc = exc
+        self.args = []
+
+    def ElementFromPoint(self, point):
+        self.args.append(('point', point))
+        if self.exc is not None:
+            raise self.exc
+        return self.raw
+
+    def ElementFromHandle(self, hwnd):
+        self.args.append(('hwnd', hwnd))
+        if self.exc is not None:
+            raise self.exc
+        return self.raw
+
+    def GetFocusedElement(self):
+        self.args.append(('focused', None))
+        if self.exc is not None:
+            raise self.exc
+        return self.raw
+
+
+class _FakeMod:
+    @staticmethod
+    def tagPOINT(x, y):
+        return ('tagPOINT', x, y)
+
+
+def _quick_runtime(uia):
+    class RT:
+        module = _FakeMod()
+        _thread_warned = True
+
+        def __init__(self):
+            self.uia = uia
+
+    return RT()
+
+
+def test_element_from_point_delegates_to_the_single_funnel(monkeypatch):
+    """点解析原语只许住在 uiapi/session（FunnelGuard 扫源码守这条线）。
+
+    quick 这层是薄封装：屏内判定 + 转调。所以这里断言的是「转调发生了」，
+    而不是 quick 自己发了一次 ElementFromPoint —— 后者会被架构守卫判红。
+    """
+    from spycore.uiapp import quick
+    from spycore.uiapi import session
+
+    raw = _RawWithPoint()
+    seen = []
+
+    def fake_at_point(rt, x, y):
+        seen.append((rt, x, y))
+        return session.Element(rt, raw, cached=False)
+
+    monkeypatch.setattr(session, 'element_at_point', fake_at_point)
+    rt = _quick_runtime(_FakeUia())
+    monkeypatch.setattr(quick, 'thread_runtime', lambda: rt)
+
+    el = quick.element_from_point(2408, 303)
+    assert el is not None and el.raw is raw
+    assert seen and seen[0][1:] == (2408, 303)
+
+
+def test_element_from_point_offscreen_is_none_without_com(monkeypatch):
+    """屏外点不许问 provider：UIA 会回主屏桌面根，那是假命中。"""
+    from spycore.uiapp import quick
+    from spycore.uiapi import session
+
+    called = []
+    monkeypatch.setattr(session, 'element_at_point',
+                        lambda rt, x, y: called.append((x, y)))
+    monkeypatch.setattr(quick, 'thread_runtime', lambda: _quick_runtime(_FakeUia()))
+
+    assert quick.element_from_point(-99999, -99999) is None
+    assert called == []
+
+
+def test_element_from_point_provider_null_becomes_none(monkeypatch):
+    from spycore.uiapp import quick
+
+    rt = _quick_runtime(_FakeUia(exc=ValueError('NULL COM pointer access')))
+    monkeypatch.setattr(quick, 'thread_runtime', lambda: rt)
+    assert quick.element_from_point(1, 2) is None
+
+
+def test_element_from_handle_zero_is_none_without_com(monkeypatch):
+    from spycore.uiapp import quick
+
+    uia = _FakeUia(raw=_RawWithPoint())
+    monkeypatch.setattr(quick, 'thread_runtime', lambda: _quick_runtime(uia))
+    assert quick.element_from_handle(0) is None
+    assert uia.args == []
+
+
+def test_focused_element_uses_get_focused(monkeypatch):
+    from spycore.uiapp import quick
+
+    raw = _RawWithPoint()
+    uia = _FakeUia(raw=raw)
+    monkeypatch.setattr(quick, 'thread_runtime', lambda: _quick_runtime(uia))
+    el = quick.focused_element()
+    assert el is not None and el.raw is raw
+    assert uia.args == [('focused', None)]
+
+
+def test_identify_swallows_single_field_failure():
+    from spycore.uiapp import quick
+
+    class Raw:
+        pass
+
+    el = _el(Raw())          # 没有 CurrentXxx 属性，读什么都失败
+    data = quick.identify(el)
+    assert set(data) == {'type', 'name', 'aid', 'class_name', 'runtime_id'}
+    assert all(isinstance(v, str) for v in data.values())
+
+
+def test_peek_at_point_never_raises(monkeypatch):
+    from spycore.uiapp import quick
+
+    def boom(x, y):
+        raise RuntimeError('provider 炸了')
+
+    monkeypatch.setattr(quick, 'element_from_point', boom)
+    monkeypatch.setattr(quick, 'com_apartment', __import__('contextlib').nullcontext)
+    assert quick.peek_at_point(1, 2) is None
+
+
+def test_clickable_point_element_not_available_is_none():
+    """窗口元素上 provider 回 0x80040201 —— 那是「拿不到点」，不是「元素失效」。
+
+    真机来源：资源监视器窗口元素 ``GetClickablePoint()`` 回 UIA_E_ELEMENTNOTAVAILABLE，
+    干净 venv 冒烟里它被原样翻译成 UiaStale 抛了出来，跟「拿不到返回 None」的契约打架。
+    同一条 HRESULT 在读属性的路径上仍须抛 UiaStale —— 所以判据只给这一处用。
+    """
+    from ctypes import COMError
+
+    exc = COMError(-2147220991, '事件无法调用任何订户', (None, None, None, 0, None))
+    assert _el(_RawWithPoint(exc=exc)).clickable_point() is None
+
+
+def test_clickable_point_other_hresult_still_raises():
+    from ctypes import COMError
+
+    from spycore.uiapp.errors import UiaError
+
+    exc = COMError(-2147467259, '未指定的错误', (None, None, None, 0, None))   # 0x80004005 E_FAIL
+    try:
+        _el(_RawWithPoint(exc=exc)).clickable_point()
+    except UiaError:
+        pass
+    else:
+        raise AssertionError('权限错误被吞成 None 了，不能这样')
+
+
+def test_rect_still_raises_on_element_not_available():
+    """同一条 HRESULT 在属性读路径上必须仍是 UiaStale，不许被上一条判据带跑偏。"""
+    from ctypes import COMError
+
+    from spycore.uiapp.errors import UiaStale
+
+    class Raw:
+        @property
+        def CurrentBoundingRectangle(self):
+            raise COMError(-2147220991, '事件无法调用任何订户',
+                           (None, None, None, 0, None))
+
+    try:
+        _el(Raw()).rect
+    except UiaStale:
+        pass
+    else:
+        raise AssertionError('rect 上的 ELEMENTNOTAVAILABLE 被吞掉了')
+

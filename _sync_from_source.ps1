@@ -22,6 +22,7 @@ Copy-Item "$src\pkg\README.md" "$dst\pkg\README.md" -Force
 Copy-Item "$src\pkg\examples\demo.py" "$dst\examples\demo.py" -Force
 Copy-Item "$src\bench\bench_ab.py" "$dst\bench\bench_ab.py" -Force
 Copy-Item "$src\bench\api_ab.py" "$dst\bench\api_ab.py" -Force
+Copy-Item "$src\bench\api_ab_sameproc.py" "$dst\bench\api_ab_sameproc.py" -Force
 Copy-Item "$src\bench\api_tour.py" "$dst\bench\api_tour.py" -Force
 Copy-Item "$src\bench\live_cache_check.py" "$dst\bench\live_cache_check.py" -Force
 Copy-Item "$src\bench\action_target.ps1" "$dst\bench\action_target.ps1" -Force

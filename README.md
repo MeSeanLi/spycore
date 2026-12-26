@@ -64,6 +64,11 @@ with com_apartment():                      # 建 COM 套间，退出自动还原
 | 取直接子级 | `el.children()`（控件视图）、`el.raw_children()`（raw 视图） |
 | 建整棵树 | `uiapi.walk.build_tree(el, max_depth=, max_nodes=, should_descend=, on_node=, cached=True)` |
 | 读属性 | `el.name / rect / automation_id / class_name / control_type / is_enabled / is_offscreen / runtime_id`，或底层 `props.live_value(raw, pid)` |
+| 判两个元素是不是同一个 | `el.same(other)`（走 `CompareElements`，不比 RuntimeId；`other=None` 直接 `False`） |
+| 拿「能点的那一点」 | `el.clickable_point()` → `(x, y)`；provider 说「没有可点位置」时返回 `None`，**不返回 `(0, 0)`** |
+| 从坐标/句柄/焦点拿元素 | `quick.element_from_point(x, y)`、`quick.element_from_handle(hwnd)`、`quick.element_from_cursor()`、`quick.focused_element()` —— 返回**活的** `Element`，契约同 `root_element()`：必须在本线程 COM 上下文里用 |
+| 只要数据不要对象（任意线程） | `quick.peek_at_point(x, y)`、`quick.peek_at_cursor()` —— 自带 `com_apartment()`，返回 `{type,name,aid,class_name,runtime_id}`，失败 `None`、绝不抛 |
+| 元素压成纯数据 | `quick.identify(el)` → 上面那个 dict（`top_level()` / `find_top_window()` 内部也复用它） |
 | 读文本 | `el.text()`（Text 正文 → Value → Name）、`el.document_text()`（只要 Text 正文，没有就抛 `UiaPatternUnsupported`） |
 | 动作（通用） | `uiapp.actions.apply(el, action)`；动作对象可以直接用现成常量 `actions.INVOKE / CLICK / DOUBLE_CLICK / RIGHT_CLICK / SET_FOCUS / EXISTS / EXPAND / COLLAPSE / TOGGLE / SELECT / SET_VALUE`，或用 `actions.action(name, pattern=, member=, args=)` 自造。`can_apply(el, action)` 只问不动（界面灰按钮用） |
 | 动作（成品） | `actions.select / toggle / expand / collapse / set_value(el, 'x') / get_value / close_window`，另有 `is_selected / toggle_state / expand_state` |
@@ -143,6 +148,33 @@ with com_apartment():                      # 建 COM 套间，退出自动还原
 - **单属性实时读是 provider 地板，谁都超不过**：`raw.CurrentName` 本机就是 0.12 ms 量级，老包 0.129 / 我们 0.132，差值在噪声内。想快只有「别实时读」——用 `find_all(cached=True)` 或 `build_tree` 的缓存元素。
 - **`top_names` 那 1.16× 是自己在多干活**：`find_all(cached=True)` 会顺带把 22 个子级 × 16 个属性缓存回来（+10 ms），之后读属性是纯本地。只想要名册就传 `cached=False`：实测 45.4 ms vs 老包 46.4 ms，持平。
 - 整树那行两个栈的节点数不同（4620 vs 4590）是 provider 视图差异，**比的是 ms/节点**。
+
+### 0.2.13 起：探针类 API 的「同进程交替」口径
+
+上表那一套是**跨进程**口径（新栈一个进程、老包一个进程，各自跑完再比），它贴近真实使用，但会掺进两件与库无关的东西：**COM 套间类型**（两个包各自 `CoInitializeEx` 的套间不一定一样，跨套间调用要过代理）和**进程漂移**（跑完一边再跑另一边，中间隔了秒级）。单次调用只有 1~6 ms 时，这两项噪声足以把「持平」抬成「慢 30%」。
+
+0.2.13 补的这批探针（点位/句柄/焦点/判等/可点）就撞上了这个坑：**跨进程**口径先比出 `from_point` 1.32×、`clickable` 1.23×（像是我们慢），换成 `bench/api_ab_sameproc.py` 把两栈装进**同一个解释器逐次交替采样**后，同两项变成 0.96× / 1.01×——差的这部分全是套间与进程噪声。把这批件逐层拆开看，封装成本也确实可以忽略：`Element` 空包构造 **0.0007 ms**，`quick.element_from_point` 相对裸 `ElementFromPoint` 只多 **0.08 ms**（一次 `tagPOINT` + 一次包装）。
+
+同进程交替、资源监视器窗口、逐次交替 30 次 × 8 轮取轮中位（三次独立复跑，比值波动区间一并给出）：
+
+| 场景 | spycore | uiautomation 2.0.29 | 新/老 |
+|---|---|---|---|
+| `element_from_point(x, y)` / `ControlFromPoint` | **1.76 ms** | 1.86 ms | **0.95×**（复跑 0.95~0.96） |
+| `focused_element()` / `GetFocusedControl` | **0.93 ms** | 1.09 ms | **0.85×**（复跑 0.83~0.85） |
+| `clickable_point()` / `GetClickablePoint` | 5.33 ms | 5.36 ms | 0.99×（复跑 0.99~1.01） |
+| `same(other)` / `ControlsAreSame` | 0.180 ms | 0.181 ms | 0.99×（复跑 0.99~1.02） |
+
+两项都快在「不建 `Control` 对象」：老包 `ControlFromPoint` / `GetFocusedControl` 每调一次都要 `CreateControlFromElement` 现造一个带 `ControlType` 分派的对象树节点；本层只是把裸接口包进 `Element`（0.0007 ms），坐标点按需才读属性。`clickable_point` 与 `same` 是一次纯 COM 往返，谁都省不掉，持平就是上限。
+
+一个刻意的行为差异：**屏外坐标返回 `None`**（先过 `screen.contains_point`，0.007 ms）。UIA 对屏外点会回**主屏桌面根**，老包照单全收——`ControlFromPoint(-1, -1)` 给你桌面根，再拿它去判等/判级就是假命中。首次调用还会带上一次性成本（会话模块 import 约 17 ms + provider 冷启动），稳态 1.76 ms；计时前先用 `quick.warmup()`。
+
+复跑（需要一个能同时 import 两边的解释器，源码树走 `PYTHONPATH`，这样测的是当前改动而不是已发布轮子）：
+
+```powershell
+pip install uiautomation==2.0.29
+$env:PYTHONPATH = 'D:\ControlCatcher'
+python bench\api_ab_sameproc.py --rounds 8 --out D:\DoubaoOut\ab_sameproc.json
+```
 
 **测量前提（硬约束，不满足则数字无意义）**：
 1. **机器空载**：先确认 `python.exe` 进程为 0、整机 CPU 稳定在低位；多任务并发跑时同一次调用会慢到 3 倍。
@@ -311,6 +343,11 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+- `0.2.13`：补齐老包 API 面里的「探针类」入口（`Element.same()`、`Element.clickable_point()`、`quick.identify()`、`quick.element_from_point()`、`quick.element_from_cursor()`、`quick.element_from_handle()`、`quick.focused_element()`、`quick.peek_at_point()`、`quick.peek_at_cursor()`），并交付一件新的对标件 `bench/api_ab_sameproc.py`。
+  用干净 venv 枚举老包 2.0.29 的 **295 个模块级符号 / 124 个 `Control` 方法 / 138 个 `WindowControl` 方法**，与 spycore 实际 `def` 名做差集，得到 **132 个候选 / 112 项名义缺口**（其中大量是本不必对齐的控制台、剪贴板、热键、HWND 工具）。本版只补**只读、语义中性**的一组——它们不改任何既有判级/匹配语义：`same()` 走 `CompareElements`（不比 RuntimeId）、`clickable_point()` 拿不到返回 `None`、`peek_at_*` 自带套间返纯数据、`element_from_*` / `focused_element` 返回活 `Element`（契约同 `root_element()`）。`top_level()` / `find_top_window()` 顺手改为复用 `identify()`，去掉一处重复拼装。
+  性能口径是本版的重点结论：**跨进程口径会说这批件慢 1.2~1.3×，同进程交替口径证实是持平偏优（0.95× / 0.85× / 0.99× / 0.99×）**，差的 30% 属于 COM 套间与进程漂移，不是封装成本（`Element` 空包构造 0.0007 ms、`element_from_point` 比裸 COM 只多 0.08 ms）。README 因此新增「探针类 API 的同进程交替口径」一节，把两种口径的分工写在明面上：跨进程看趋势，同进程判有无短板。
+    契约修正（干净 venv 冒烟抓到的）：窗口元素上 `GetClickablePoint` 会回 `UIA_E_ELEMENTNOTAVAILABLE`（`0x80040201`），原来被翻译成 `UiaStale` 抛出去，跟「拿不到返回 `None`」的文档打架。现在 `clickable_point()` 对 `0x80040201` / `0x80040202`（`UIA_E_NOCLICKABLEPOINT`）一律回 `None`，判据单独放在 `errors.is_no_clickable_point`；**同一条 HRESULT 在 `rect` / `name` 这些属性读路径上仍是 `UiaStale`**，不许被这条判据带偏（单测两边都钉住）。\n一处架构收敛：点解析原语 `ElementFromPoint` 原只许住在老链漏斗 `live_access` 与新链 `uiapi/session`，被 `tests/test_atomic_policy.py` 的 `FunnelGuard` 扫源码守着。本版没有放宽这条守卫，而是把原语收敛成 `session.element_at_point(rt, x, y)` 一份实现，`Session.at_point`、`Session.tree_at_point`、`quick.element_from_point` 三处共用（原先后两处各抄一份 `try/except + Element()`），`quick` 这层只剩「屏内判定 + 转调」。
+  门禁：`pytest tests` 1222 passed / 29 skipped / 323 subtests（含 `test_atomic_policy.py` 36 条架构守卫全绿）、`pyflakes spycore` 干净、`bench/api_tour.py` FAIL 0；`tests/test_uiapp_core.py` 新增 15 条单测，专门钉边界（`same(None)` 不碰 COM、provider 说「没点」时不许退化成 `(0, 0)`、`element_from_handle(0)` 不发起 COM 调用、屏外点不问 provider、`peek_at_point` 上游抛错返回 `None`、`quick` 确实转调会话里的唯一原语、`0x80040201` 在 `clickable_point` 上回 `None` 但在 `rect` 上仍抛 `UiaStale`）。
 - `0.2.12`：三条硬账。① **双屏点击坐标（阻断级，历史遗留）**：`input.move_to` 只发 `MOUSEEVENTF_ABSOLUTE` 未带 `MOUSEEVENTF_VIRTUALDESK`，Windows 按主屏宽度折算，双屏 3840×1080 下 `x=883` 实际落到 `441`、副屏完全点不到——第三方独立靶窗实测暴露，0.2.11 及以前一直存在。修后主屏三点 + 副屏两点落点误差 ≤1 px，副屏窗口 `click_center` / `actions.click` 各 3/3 命中。② **`wait` 超时诊断兑现承诺**：`UiaTimeout` 消息现在带「实际等 0.120s（预算 0.1s）/ 轮询 5 次未成立」，并把 `elapsed` / `polls` 挂到异常上；`interval=0` 紧凑轮询在轮空 50 次后自动退到 1 ms、200 次后退到 10 ms，不再长时间空转。③ **动作参数可调**：`input.click(..., hold=0.0)` 控制按下→抬起间隔（老包写死 0.05 s，`waitTime=0` 也去不掉，这正是同语义下它每次点击多 50 ms 的原因）；`input.set_human_like()` / `human_like()` 上下文 / 单次 `human=True` 提供拟人轨迹（16 步 / 0.10 s / 缓入缓出，默认关），`actions.click(element, human=..., hold=...)` 一并暴露。README 把「鼠标点击差异」从单一 `simulateMove` 归因改成分量拆分表（尾睡 500 ms + 按住 50 ms + 平滑移动 110~411 ms），并新增「多屏 VIRTUALDESK」「拟人轨迹是可关的开关」两节。
 - `0.2.11`：补上「动作层」这块一直没量的账，并把等待原语补齐。实测（`bench/action_latency.py` + `bench/action_target.ps1` WinForms 靶窗，3 轮 × 20 次取中位）——`uiautomation` 每个动作末尾硬睡 `OPERATION_WAIT_TIME = 0.5 s`，所以它**开箱**每次 Invoke/Toggle/SetValue 都是 503 ms 级；拿掉睡眠（`waitTime=0`）后两栈基本持平（Invoke 调用 0.72×、SetValue 0.85×、Toggle 后立刻读 0.89×、Toggle 1.09× 在噪声区），差别只在鼠标点击：老包 `Control.Click` 默认平滑移动光标 110 ms 起步，本层 2.7 ms。配套新增 `wait.wait_change(read, base)` / `wait.wait_value(element, expected)`：动作前取基线、动作后等它变，返回实际等待秒数、超时抛 `UiaTimeout`（消息带耗时与轮询次数），默认 `interval=0` 紧凑轮询——「点一下并确认生效」2.5 ms 级而不是 500 ms 级。README 新增「动作层：点一下到看见结果」一节（含两种口径的表与复跑命令），`bench/` 随包新增 `action_target.ps1` 与 `action_latency.py`，别人可以自己复跑。
 - `0.2.10`：第三方独立复核（WorkBuddy，对 0.2.9 轮子另建干净 venv、自写脚本）分级 **阻断 0 / 严重 0 / 建议 3**，三条全改：

@@ -101,14 +101,9 @@ class UiaSession:
         def job():
             if not contains_point(x, y):
                 return None               # 屏幕外：UIA 会回主屏桌面，不能当命中
-            rt = self._worker.runtime
-            try:
-                raw = rt.uia.ElementFromPoint(_point(x, y))
-            except Exception:                 # 坐标在屏幕外/桌面残留时 UIA 会直接失败
+            element = element_at_point(self._worker.runtime, x, y)
+            if element is None:
                 return None
-            if raw is None:
-                return None
-            element = Element(rt, raw, cached=False)
             return self._remember(element), node_from(element, 0)
 
         return self._worker.submit(job)
@@ -196,13 +191,9 @@ class UiaSession:
             with metrics.span('pick'):
                 if not contains_point(x, y):
                     return None
-                try:
-                    raw = rt.uia.ElementFromPoint(_point(x, y))
-                except Exception:             # noqa: BLE001 - 见 at_point
-                    raw = None
-            if raw is None:
+                element = element_at_point(rt, x, y)
+            if element is None:
                 return None
-            element = Element(rt, raw, cached=False)
             node, truncated = build_tree(element, metrics=metrics, **options)
             return node, truncated, metrics
 
@@ -221,3 +212,29 @@ def _point(x: int, y: int):
     point.x = int(x)
     point.y = int(y)
     return point
+
+
+def element_at_point(rt, x: int, y: int) -> Element | None:
+    """「屏幕点 → 活 ``Element``」的**唯一实现**（同步、当前线程）。
+
+    为什么住在这里：点解析原语（``IUIAutomation.ElementFromPoint``）在工程里
+    只允许出现在两个地方 —— 老链漏斗 :mod:`spycore.live_access`（要带上原子
+    细化与粒度对齐的策略）和新链本模块（策略无关的裸入口）。
+    ``tests/test_atomic_policy.py`` 的 ``FunnelGuard`` 扫源码守这条线，
+    任何第三个文件直接调这个原语都会被拦下。
+
+    0.2.13 起三个调用点共用它：``Session.at_point``、``Session.tree_at_point``、
+    以及库层 :func:`spycore.uiapp.quick.element_from_point`。以前后两个各自
+    抄一份 ``try/except + Element()``，改一处会漏另外一处。
+
+    失败一律 ``None``（provider 抛错、回空指针、坐标离谱都算「没问到」），
+    不向上抛——调用方要区分「没命中」和「provider 坏了」请自己用
+    ``find_all`` 或读 ``Element`` 属性。
+    """
+    try:
+        raw = rt.uia.ElementFromPoint(_point(x, y))
+    except Exception:                 # noqa: BLE001 - 见 docstring 最后一段
+        return None
+    if raw is None:
+        return None
+    return Element(rt, raw, cached=False)
