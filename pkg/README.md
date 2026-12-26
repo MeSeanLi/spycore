@@ -362,6 +362,27 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+### 0.2.16（2026-12-26）
+
+真 bug：**限深 `find_all` 只回 1 条**。`locator.find_all(parent, Level(depth=N))`
+原来复用 `_bounded_search`，而那条路是给 `find_one` 写的——按 `foundIndex`
+（默认 1）收够就早停。于是 `searchDepth=5` 的「找全部」也只交回第 1 个，
+与「无限深那条路回全量」自相矛盾；调用方（如 FlowSo 的 `searchDepth=32`
+语义对齐）拿到 1 条会误判成「窗口里只有一个」。
+
+改法：`_bounded_search` 加 `collect_all` 参数，`find_all` 传 `True`（窗口内
+**全部**命中，`foundIndex` 不参与早停）；`collect_all` 时 raw 视图那趟必跑
+——控件视图只是 raw 的子集（非控件壳层下面的控件它看不见），不比对就是少收。
+`find_one` / 验证链一律仍走 `collect_all=False`，语义零变化。
+
+真机复验（静态 WinForms 靶窗 `spycore-action-target`，同一棵树，数字稳定）：
+`searchDepth=1/2/3/4` → **5 / 9 / 10 / 10** 条，**34.8 / 41.6 / 41.8 / 42.8 ms**，
+命中数随深度单调增长并在树底饱和（改前这四个深度全是 1 条）。资源监视器那类
+每秒重画的窗口上数字会浮动（同一次会话里见过 923 / 1670 / 2128），只作量级参考。
+
+门禁：`pytest tests` **1252 passed / 29 skipped / 323 subtests**（新增 3 条：
+限深 `find_all` 收全量、深度窗口仍生效、`find_one` 未被带偏）、`pyflakes` 干净。
+
 ### 0.2.15（2026-12-26）
 
 按第三方（WorkBuddy，对 0.2.13 轮子自建 venv + 自写 Win32 靶窗，明确未复用本院基线）的

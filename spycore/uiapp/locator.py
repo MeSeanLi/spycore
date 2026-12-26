@@ -292,7 +292,7 @@ def _pick(found: list, index: int):
     return found[index - 1]
 
 
-def _bounded_search(parent, level: Level, deadline: float | None):
+def _bounded_search(parent, level: Level, deadline: float | None, *, collect_all: bool = False):
     """有限深度搜索：逐层展开直接子级，命中到就停（先序）。
 
     这是**兜底**路径，不是首选：一次往返的快路（``_probe_candidates``）不成立
@@ -314,12 +314,21 @@ def _bounded_search(parent, level: Level, deadline: float | None):
     「没数够」这条是审计补的：``foundIndex=3, Depth=3`` 只数到 1 个时，旧实现
     `if found: return found` 直接交回 1 个，调用方照样报「没找到」。现在两趟取
     命中多的那一份（一样多时信控件视图，顺序与它一致）。
+
+    ``collect_all=True`` 是给 :func:`find_all` 用的：要的是深度窗口内**全部**
+    命中，不是第 ``foundIndex`` 个。这条以前没分家，``find_all(searchDepth=5)``
+    只会回 1 条（`foundIndex` 默认 1 就早停了），跟「无限深那条路回全量」自相
+    矛盾（0.2.16 修）。
     """
-    target = max(1, level.found_index)
-    found = _scan(parent, level, deadline, raw=False)
-    if len(found) >= target:
+    target = None if collect_all else max(1, level.found_index)
+    found = _scan(parent, level, deadline, raw=False, collect_all=collect_all)
+    if target is not None and len(found) >= target:
         return found
-    raw_found = _scan(parent, level, deadline, raw=True)
+    # ``collect_all`` 时没有「够了」这条早停线，所以 raw 这一趟是**必跑**的：
+    # 控件视图只是 raw 的子集（非控件壳层下面的控件它看不见），不比对就等于
+    # 少收。代价是限深 ``find_all`` 要多扫一趟，换来「收全」与 find_one 的
+    # 「只要第 N 个」两条语义各自干净。
+    raw_found = _scan(parent, level, deadline, raw=True, collect_all=collect_all)
     return raw_found if len(raw_found) > len(found) else found
 
 
@@ -492,7 +501,7 @@ def find_all(parent, level: Level) -> list:
                 return kept
             if not kept:
                 return _raw_fallback(parent, level, None, collect_all=True)
-        return _bounded_search(parent, level, None)
+        return _bounded_search(parent, level, None, collect_all=True)
     exact = level.exact()
     found = parent.find_all(cached=True, **exact)
     if level.needs_filter:
