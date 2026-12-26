@@ -35,6 +35,17 @@ pip install spycore-0.2.12-py3-none-any.whl
 
 要求：Windows 10/11、Python ≥ 3.10、`comtypes ≥ 1.4`、`psutil ≥ 5.9`。注意 Python 3.14 的 venv 默认不带 `setuptools`，从源码装/打轮子请用另有 setuptools 的解释器。
 
+## 从 `uiautomation` 迁过来
+
+最常用的那批 API 逐条对着写好了：见 **[`MIGRATION.md`](MIGRATION.md)**（文档里出现的每个
+符号都有测试校验真实存在，写错就红）。一句话对照：
+
+| 老包 | spycore |
+|---|---|
+| `auto.WindowControl(Name='x')` | `quick.window('x')` |
+| `ctrl.Click()` / `ctrl.SetValue('x')` | `actions.click(ctrl)` / `actions.set_value(ctrl, 'x')` |
+| `win.Control(Name='x', searchDepth=1)` | `win.find_first(name='x', depth=1)` |
+
 ## 30 秒上手
 
 ```python
@@ -398,6 +409,30 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 可以商用、改、闭源再分发；再分发时保留许可与版权声明、标注改过的文件。许可**明示授予专利许可**（第 3 条），也**不授予商标权**（第 6 条）——别用 `spycore` 当你自己产品的名字。
 
 ## 版本
+
+### 0.2.21（2026-12-26）
+
+三件事：修一个**版本号会报错版本**的真事故、补一份迁移指南、把 `find_first` 的裁剪改成命中即停。
+
+**1. `__version__` 优先 `*.dist-info`**（真事故，不是假想）：干净 venv 里装的是 0.2.20 轮子，
+但从源码目录起进程时 `__version__` 报 **0.2.18**。原因不是轮子，是源码树旁边残留的
+`spycore.egg-info`（上一次构建写的旧版本）以「当前目录」的形式混进 `sys.path`，被
+`importlib.metadata` 当成一个发行版先找到。现在规则写死：**有 `dist-info` 就听 `dist-info`，
+只有 `egg-info`（`pip install -e .`）才退回去**，两者都没有才是 `0.0.0+source`。
+源码树里那个残留 `spycore.egg-info` 已删。
+
+**2. 新增 [`MIGRATION.md`](MIGRATION.md)**：从 `uiautomation` 迁过来的逐条对照（拿窗口 /
+找控件 / 读属性 / 动手 / 线程与 COM）。配 `tests/test_migration_doc.py` 校验：文档里出现的
+每个 `quick.*` / `actions.*` / `input.*` / `ctrl.*` 符号都必须真的存在，写错就红——
+文档写错 API 名比没文档更糟。
+
+**3. `find_first(depth>=2)` 命中即停**：原来是「把整批命中都裁一遍再取首项」，
+400 个命中就是 400 次父链往返。改成逐个判层、第一个在范围内就返回（有单测钉住
+「只走必要的那几跳」）。
+
+门禁：`pytest tests` **1309 passed / 29 skipped / 323 subtests passed**
+（比 0.2.20 的 1299 多 10 条：`tests/test_version_meta.py` 5 条、`tests/test_migration_doc.py` 3 条、
+`tests/test_find_depth.py` 2 条早退用例）。
 
 ### 0.2.20（2026-12-26）
 

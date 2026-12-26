@@ -1,0 +1,85 @@
+# 从 `uiautomation` 迁到 `spycore`
+
+只列**最常用的那批**，每一条都在本机真跑过（`tests/test_migration_doc.py` 会校验本文件里
+出现的每个 `spycore` 符号真的存在，不存在就红）。老包那套 Win32 工具箱（截图、剪贴板、
+进程枚举、全局热键）我们**不实现**，见 README「不做什么」。
+
+## 1. 拿窗口
+
+| 老包 | spycore | 说明 |
+|---|---|---|
+| `auto.WindowControl(Name='记事本')` | `quick.window('记事本')` | 先 `FindWindowW` 拿句柄再 `ElementFromHandle`，本机 1.3 ms；`cached=True` 时不吃快路 |
+| `auto.WindowControl(Name='x', searchDepth=1)` | `quick.window('x')` | 快路本身就只认顶层标题 |
+| 需要 hwnd/标题/类名一起看 | `quick.find_top_window('x')` | 返回 **dict**（不是 Element），要 Element 用 `quick.window` |
+| `auto.ControlFromHandle(hwnd)` | `quick.element_from_handle(hwnd)` | 拿不到回 `None` |
+| `auto.ControlFromPoint(x, y)` | `quick.element_from_point(x, y)` | 屏外/失败回 `None`，不编假坐标 |
+| `auto.GetFocusedControl()` | `quick.focused_element()` | 任意线程可调 |
+| `auto.GetRootControl()` | `quick.root_element()` | 桌面根 |
+| 桌面下所有顶层窗口 | `quick.top_level()` / `quick.root_children()` | 后者是便利封装 |
+
+## 2. 找控件
+
+| 老包 | spycore | 说明 |
+|---|---|---|
+| `win.Control(Name='确定')`（惰性，`.Exists()` 才真搜） | `win.find_first(name='确定')` | 我们**不做惰性对象**，一次调用就是一次真查；找不到回 `None` |
+| `win.Control(Name='x', searchDepth=1)` | `win.find_first(name='x', depth=1)` | `depth=1` 走 provider 原生 `Children`，426 元素靶上 87.8 ms vs 1698 ms |
+| `win.GetChildren()` | `win.children()` | `cached=True` 时读属性是纯内存 |
+| 整棵子树 | `win.descendants()` | WinForms 上缓存档并不更快，见 README |
+| 批量按属性 | `win.find_all(name=..., control_type=..., automation_id=..., class_name=...)` | `control_type` 要**整数 id**：`control_type_id('Button')` |
+| `ctrl.GetParentControl()` | `ctrl.parent()` | **原始视图**，与建树同一视图（控件视图会错层） |
+| `auto.ControlsAreSame(a, b)` | `a.same(b)` | 任一方失效抛 `UiaStale`，不返回 `False` |
+| `ctrl.Exists()` | `ctrl.is_enabled` / 重新 `find_first` | 我们不提供「存在性」假象：元素没了就是 `UiaStale` |
+
+## 3. 读属性
+
+| 老包 | spycore |
+|---|---|
+| `ctrl.Name` | `ctrl.name` |
+| `ctrl.ClassName` | `ctrl.class_name` |
+| `ctrl.AutomationId` | `ctrl.automation_id` |
+| `ctrl.ControlTypeName` | `ctrl.control_type_name`（或 `ctrl.control_type` 拿 id） |
+| `ctrl.BoundingRectangle` | `ctrl.rect` |
+| `ctrl.ProcessId` | `ctrl.process_id` |
+| `ctrl.RuntimeId` | `ctrl.runtime_id` |
+| `ctrl.NativeWindowHandle` | `ctrl.native_window_handle` |
+| `ctrl.GetValuePattern().Value` | `actions.get_value(ctrl)`（拿不到抛 `UiaPatternUnsupported`） |
+| `ctrl.GetTextPattern().DocumentRange.GetText()` | `ctrl.text()` / `ctrl.document_text()` |
+| 身份四件套 | `quick.identify(ctrl)` → `{type, name, aid, class_name, runtime_id}` |
+
+## 4. 动手
+
+| 老包 | spycore | 说明 |
+|---|---|---|
+| `ctrl.Click()` | `actions.click(ctrl)` | 优先 Invoke/LegacyIAccessible，不支持才物理点；**不加 `waitTime` 睡眠** |
+| `ctrl.Click()` 但要物理点 | `input.click_center(ctrl.rect)` 或 `actions.click(ctrl)`（无 Invoke 时自动物理） | 需要真鼠标事件时用第一种 |
+| `ctrl.SetValue('x')` | `actions.set_value(ctrl, 'x')` | 老包 `SetValue` 默认 `waitTime=0.5`，我们**不睡**（40 倍差就是这么来的） |
+| `ctrl.SendKeys('abc')` | `actions.click(ctrl)` 后 `input.send_text('abc')` | 我们的按键是进程级 SendInput，**先自己聚焦**；不想聚焦就 `set_value` |
+| `ctrl.SendKeys('{Ctrl}a')` | `input.send_keys('{Ctrl}a')` | 语法见 README「按键语法」 |
+| `ctrl.GetTogglePattern().Toggle()` | `actions.toggle(ctrl)` | 状态读 `actions.toggle_state(ctrl)` |
+| `ctrl.GetExpandCollapsePattern().Expand()` | `actions.expand(ctrl)` / `actions.collapse(ctrl)` | 状态读 `actions.expand_state(ctrl)` |
+| `ctrl.GetSelectionItemPattern().Select()` | `actions.select(ctrl)` | 选中态读 `actions.is_selected(ctrl)` |
+| 关窗口 | `actions.close_window(ctrl)` | |
+| 拟人化鼠标 | `input.set_human_like(True)`（全局开关，**默认关**） | 单次可用 `actions.click(ctrl, human=True)` |
+
+## 5. 线程与 COM（这是最容易踩的坑）
+
+老包把 COM 初始化藏在模块 import 里，随便哪个线程都能用；spycore 要求**显式**：
+
+```python
+from spycore.uiapp import quick
+
+with quick.com_apartment():          # 起一个 STA 线程并持有 runtime
+    win = quick.window('记事本')
+    ...
+```
+
+- 同一 `Element` 只能在创建它的线程上使用（越界默认 `RuntimeWarning`，`SPYCORE_STRICT_THREAD=1` 直接抛）。
+- 需要跨线程就把**标识**（标题/hwnd/定位符）传过去，在新线程里重新解析。
+- `quick.peek_at_point()` / `quick.peek_at_cursor()` 是例外：任意线程可调，只回几个字节。
+
+## 6. 老包没有、我们有的
+
+- `depth=1` 的原生一层搜索（见上）。
+- `prime_subtree()`：一次子树缓存，之后 `children()` 走本地结构展开。
+- `summary()` / `identify()`：一次性拿身份摘要，给日志和归因用。
+- 明确的降级可见性：provider 拒绝缓存请求会给 `RuntimeWarning`，不装成正常。

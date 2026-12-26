@@ -592,9 +592,12 @@ class Element:
             if depth == 1:
                 scope = SCOPE_CHILDREN
             else:
-                hits = self.find_all(scope=SCOPE_DESCENDANTS, cached=cached,
-                                     depth=depth, **kwargs)
-                return hits[0] if hits else None
+                # 逐个判层、命中第一个就返回：不要把整批都裁一遍再取首项
+                # （400 个命中就是 400 次父链往返，白等）。
+                for el in self.find_all(scope=SCOPE_DESCENDANTS, cached=cached, **kwargs):
+                    if self._within_depth(el, depth):
+                        return el
+                return None
             depth = None
         cond = self._condition(**kwargs)
         op = 'find_first_cached' if cached else 'find_first'

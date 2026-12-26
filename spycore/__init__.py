@@ -23,10 +23,21 @@ def __getattr__(name):
     spycore.__all__` 全都不变。
     """
     if name == '__version__':
-        from importlib.metadata import PackageNotFoundError, version as _dist_version
-        try:                                    # 装好的包读元数据
-            val = _dist_version('spycore')
-        except PackageNotFoundError:            # 源码树直接 import 时没有元数据
+        from importlib.metadata import distributions
+        # 优先「真正的安装产物」（*.dist-info）。源码树旁边残留的 `spycore.egg-info`
+        # 会以 cwd 的形式混进 sys.path，里面写的是上一次构建的旧版本号——实测
+        # 2026-12-26 就出现过：干净 venv 装 0.2.20 轮子，但从 D:\ControlCatcher
+        # 这个目录起进程，`__version__` 报 0.2.18（读到了残留 egg-info）。
+        # 有 dist-info 就听 dist-info；只有 egg-info（`pip install -e .`）时再退回去。
+        val = None
+        cands = list(distributions(name='spycore'))
+        for dist in cands:
+            if str(getattr(dist, '_path', '')).lower().endswith('.dist-info'):
+                val = dist.version
+                break
+        if val is None and cands:
+            val = cands[0].version
+        if val is None:                         # 源码树直接 import 时没有任何元数据
             val = '0.0.0+source'
         globals()['__version__'] = val          # 只算一次，之后就是普通属性
         return val

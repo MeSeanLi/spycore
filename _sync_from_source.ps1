@@ -12,6 +12,7 @@ $tests = @(
     'test_action_convenience.py', 'test_com_worker.py', 'test_pattern_table.py',
     'test_uiapp_core.py', 'test_uiapp_input.py', 'test_uiapp_subtree_cache.py',
     'test_wait_primitives.py', 'test_window_helpers.py', 'test_probe_gone.py',
+    'test_find_depth.py', 'test_migration_doc.py', 'test_version_meta.py',
     '__init__.py'
 )
 
@@ -20,9 +21,11 @@ $tests = @(
 robocopy "$src\spycore" "$dst\spycore" /MIR /NFL /NDL /NJH /NJS /XD __pycache__ | Out-Null
 Copy-Item "$src\pyproject.toml" "$dst\pyproject.toml" -Force
 Copy-Item "$src\pkg\README.md" "$dst\README.md" -Force
+Copy-Item "$src\pkg\MIGRATION.md" "$dst\MIGRATION.md" -Force
 New-Item -ItemType Directory -Force -Path "$dst\pkg" | Out-Null
 Copy-Item "$src\pkg\README.md" "$dst\pkg\README.md" -Force
 Copy-Item "$src\pkg\examples\demo.py" "$dst\examples\demo.py" -Force
+Copy-Item "$src\pkg\MIGRATION.md" "$dst\pkg\MIGRATION.md" -Force
 Copy-Item "$src\bench\bench_ab.py" "$dst\bench\bench_ab.py" -Force
 Copy-Item "$src\bench\api_ab.py" "$dst\bench\api_ab.py" -Force
 Copy-Item "$src\bench\api_ab_sameproc.py" "$dst\bench\api_ab_sameproc.py" -Force
@@ -30,6 +33,8 @@ Copy-Item "$src\bench\api_tour.py" "$dst\bench\api_tour.py" -Force
 Copy-Item "$src\bench\live_cache_check.py" "$dst\bench\live_cache_check.py" -Force
 Copy-Item "$src\bench\action_target.ps1" "$dst\bench\action_target.ps1" -Force
 Copy-Item "$src\bench\action_latency.py" "$dst\bench\action_latency.py" -Force
+Copy-Item "$src\bench\scenarios.py" "$dst\bench\scenarios.py" -Force
+Copy-Item "$src\bench\bulk_target.ps1" "$dst\bench\bulk_target.ps1" -Force
 
 Get-ChildItem "$dst\tests\*.py" -ErrorAction SilentlyContinue | Remove-Item -Force
 foreach ($t in $tests) {
