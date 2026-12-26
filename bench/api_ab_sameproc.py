@@ -30,9 +30,14 @@ r"""同进程交替 A/B：把老包和 spycore 装进同一个解释器，逐次
 两档，都是「同一件事」的严格对等：
 
 * **探针类**：`from_point` / `focused` / `clickable` / `same`（0.2.13 起）。
-* **常用读取类**（0.2.17 起加）：`children` / `rect` / `name` / `control_type`，
-  以及 `find_first_name`（按名字找第一个后代）与 `find_all_name`（按名字找全部后代）。
-  后两项要求靶窗里能探到一个非空名字，探不到就跳过并在结果里标 `skipped`。
+* **常用读取类**（0.2.17 起加）：`children`（子级，不预取属性）、`children16`
+  （子级 + 16 个属性）、`rect` / `name` / `control_type`，以及 `find_first_name`
+  （两边都从句柄重取窗口后按名字找，**老包用 `Exists(0)` 逼出真搜**——它那个
+  `Control(Name=)` 是惰性构造，不逼就只会量到 1.3 µs 的对象创建）。
+  `find_first_name` 要求靶窗里能探到一个非空名字，探不到就跳过并在结果里标 `skipped`。
+
+`find_all` 没有对等件：老包 2.0.29 的 `Control` / `WindowControl` 上 `dir()` 里
+没有任何 `Find*` 方法，「找全部」当时只能自己递归 `GetChildren`。
 
 用法
 ----
@@ -88,6 +93,32 @@ def timed(fn):
     t = time.perf_counter()
     fn()
     return (time.perf_counter() - t) * 1000.0
+
+
+#: 老包 Control 上读过就是一次 COM 往返的属性（与 spycore 的 16 项缓存属性对齐）
+OLD_ATTRS = ('Name', 'ControlType', 'ClassName', 'AutomationId', 'BoundingRectangle',
+             'ProcessId', 'IsEnabled', 'IsOffscreen', 'HasKeyboardFocus',
+             'IsKeyboardFocusable', 'HelpText', 'ItemStatus', 'LocalizedControlType',
+             'AcceleratorKey', 'AccessKey', 'FrameworkId')
+
+
+def old_kids16(ctrl):
+    """老包的「拿子级 + 读完 16 个属性」——spycore ``children(cached=True)`` 的对等件。"""
+    kids = ctrl.GetChildren()
+    for kid in kids:
+        for name in OLD_ATTRS:
+            getattr(kid, name)
+    return kids
+
+
+def old_find_first(hwnd, name):
+    """老包的「按名字找第一个」——**逼到真搜**，否则计时是在量惰性构造。
+
+    ``Control(Name=)`` 只建对象；``Exists(0)`` 才触发 ``Refind`` → ``FindControl``
+    逐节点比对。返回命中的 Control 或 None，与 spycore 的 ``find_first`` 同义。
+    """
+    ctrl = old.ControlFromHandle(hwnd).Control(Name=name)
+    return ctrl if ctrl.Exists(0) else None
 
 
 def find_target(title):
@@ -170,9 +201,15 @@ def main(argv=None):
                 lambda: old.ControlsAreSame(old_win, old_win),
             ),
             # --- 常用读取类（0.2.17 起）---
+            # 对等口径：都是「拿子级、不预取属性」。cached=True 那条路（FindAllBuildCache）
+            # 是「顺便把 16 个属性一次带回来」，只能跟老包的「GetChildren + 逐个读 16 属性」比。
             'children': (
-                lambda: new_win.children(cached=True),
+                lambda: new_win.children(),
                 lambda: old_win.GetChildren(),
+            ),
+            'children16': (
+                lambda: new_win.children(cached=True),
+                lambda: old_kids16(old_win),
             ),
             'rect': (
                 lambda: new_win.rect,
@@ -198,14 +235,16 @@ def main(argv=None):
         except Exception:                     # noqa: BLE001  探不到就当没有
             probe = ''
         if probe:
+            # 老包 `Control(Name=)` 只是**惰性构造**，当场不搜索（实测 1.3 µs）：
+            # 真正的搜索发生在第一次碰 `Element` / `.Exists()` / 读属性时（`Refind`）。
+            # 直接拿它计时会得出「老包快 5 倍」的假结论，所以两侧都逼到「真的找到了」。
             table['find_first_name'] = (
-                lambda: new_win.find_first(name=probe),
-                lambda: old_win.Control(Name=probe),
+                lambda: quick.element_from_handle(hwnd).find_first(name=probe),
+                lambda: old_find_first(hwnd, probe),
             )
-            table['find_all_name'] = (
-                lambda: new_win.find_all(scope=4, cached=False, name=probe),
-                lambda: old_win.FindAll(0, 0xFFFFFFFF, Name=probe),
-            )
+        # find_all：老包 2.0.29 的 Control/WindowControl 没有 Find* 方法
+        # （`dir()` 实测为空），「找全部」在当时只能自己递归 GetChildren，没有对等件，
+        # 因此不放进 A/B 表，只在 README 里单列 spycore 的 find_all 表现。
         only = {s.strip() for s in args.only.split(',') if s.strip()}
         picked = [k for k in table if not only or k in only]
 

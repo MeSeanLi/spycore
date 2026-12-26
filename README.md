@@ -171,6 +171,43 @@ with com_apartment():                      # 建 COM 套间，退出自动还原
 
 一个刻意的行为差异：**屏外坐标返回 `None`**（先过 `screen.contains_point`，0.007 ms）。UIA 对屏外点会回**主屏桌面根**，老包照单全收——`ControlFromPoint(-1, -1)` 给你桌面根，再拿它去判等/判级就是假命中。首次调用还会带上一次性成本（会话模块 import 约 17 ms + provider 冷启动），稳态 1.76 ms；计时前先用 `quick.warmup()`。
 
+### 0.2.18 起：常用读取类也进同一张表
+
+`bench/api_ab_sameproc.py` 的场景表从 4 项扩到 **10 项**，把「拿子级 / 读单个属性 /
+按名字找」这些日常最常调的路径也纳入同进程交替。资源监视器窗口，逐次交替 20 次 × 5 轮：
+
+| 场景 | spycore | uiautomation 2.0.29 | 新/老 |
+|---|---|---|---|
+| `children()` / `GetChildren()` | 4.50 ms | 4.07 ms | 1.10× |
+| `children(cached=True)` / `GetChildren()` + 读 16 个属性 | **5.75 ms** | 7.50 ms | **0.77×** |
+| `find_first(name=...)` / `Control(Name=).Exists(0)` | 3.02 ms | 2.92 ms | 1.03× |
+| `el.rect` / `BoundingRectangle` | 0.130 ms | 0.119 ms | 1.09× |
+| `el.name` / `Name` | 0.129 ms | 0.112 ms | 1.16× |
+| `el.control_type` / `ControlType` | 0.108 ms | 0.103 ms | 1.04× |
+
+结论直说：**单次调用（一次属性读、一次 `FindFirst`）两边都在等 provider，谁都省不掉**，
+比值落在 1.0 上下就是上限；0.02 ms 级的差值属于轮间漂移（这批实测 8~28%），不要当性能差。
+真拉开距离的是**批量**：`children(cached=True)` 用一次 `FindAllBuildCache` 把每个子级的
+16 个属性一起带回来，对照老包「`GetChildren` 再逐个读 16 属性」是 **0.77×**；整树建树按
+ms/节点算 **0.56×**（见上面那张跨进程表）。
+
+`find_all` 没有对等件可放：老包 2.0.29 的 `Control` / `WindowControl` 上 `dir()` 里
+**没有任何 `Find*` 方法**，「找全部」当年只能自己递归 `GetChildren`。
+
+#### 测量陷阱：老包的 `Control(Name=)` 当场不搜索
+
+`uiautomation 2.0.29` 的 `Control()` / `ButtonControl()` 这些**只构造惰性对象**，当场不做
+任何搜索（实测 **1.3 µs**，命中与不命中一样快）；真搜索发生在第一次碰 `.Exists()`、读属性
+或访问 `.Element` 时（`Refind()` → `FindControl()` 逐节点比对）。
+
+直接拿它计时会得出「老包按名字找只花 0.009 ms、spycore 慢 285 倍」这种假结论——本版就踩过
+一次。上表的 `find_first_name` 因此两边都逼到真搜：spycore 走 `find_first`（一次
+`FindFirst`），老包用 `Exists(0)` 强制 `Refind`。
+
+反过来，迁移时也别照抄 `c = Control(Name=...); if c: ...` 这种写法：**老包那句 `if c` 永远
+为真**（惰性对象非空），必须 `if c.Exists(0)`。spycore 的 `find_first` 直接返回
+`Element | None`，没有这个坑。
+
 复跑（需要一个能同时 import 两边的解释器，源码树走 `PYTHONPATH`，这样测的是当前改动而不是已发布轮子）：
 
 ```powershell
@@ -361,6 +398,20 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 可以商用、改、闭源再分发；再分发时保留许可与版权声明、标注改过的文件。许可**明示授予专利许可**（第 3 条），也**不授予商标权**（第 6 条）——别用 `spycore` 当你自己产品的名字。
 
 ## 版本
+
+### 0.2.18（2026-12-26）
+
+只动文档与基准件，运行时零改动。
+
+- **基准扩表**：`bench/api_ab_sameproc.py` 从 4 项扩到 10 项，把常用读取类（子级、单属性、
+  按名字找）纳入同进程交替口径；新增 `old_kids16()` 作为 `children(cached=True)` 的对等件。
+- **修掉一个测量口径错误**：初版把老包 `Control(Name=)` 当「搜索」计时，得出 285×，
+  实际它只构造惰性对象（1.3 µs）。改成两边都逼到真搜后是 **1.03×**。
+- **README**：补「0.2.18 起：常用读取类也进同一张表」一节与「测量陷阱：老包的
+  `Control(Name=)` 当场不搜索」，并写明单次调用**1.0 上下就是上限**、批量路径才是差距来源。
+
+门禁：`pytest tests` 1264 passed / 29 skipped / 323 subtests、`pyflakes spycore` 干净、
+`bench/api_tour.py` 104 项 FAIL 0。
 
 ### 0.2.17（2026-12-26）
 
