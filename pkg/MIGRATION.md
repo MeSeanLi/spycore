@@ -100,6 +100,10 @@ with quick.com_apartment():          # 起一个 STA 线程并持有 runtime
 - `input.wheel(clicks, x=None, y=None, *, horizontal=False)`：滚轮（老包完全没有）。
   一格 = 120，负值向下/向左；不给坐标就不动光标。**负值必须走补码**，否则 ctypes 抛。
 - `input.click(..., button='middle')`：中键（关标签页、CAD 平移）。
+- 坐标落点**像素级精确**：`input.move_to(x, y)` 默认走 `SetCursorPos`。老包 `Control.Click()`
+  内部也是 `SetCursorPos`，所以这条是对齐而不是新花样；本层 0.2.25 及以前用 `SendInput`
+  的 0~65535 绝对坐标，双屏机上会偏 0~3 px（点 1 px 宽目标直接点空）。真要 `SendInput`
+  产生的输入流（Raw Input）就写 `move_to(x, y, raw=True)`，代价是回到那 0~3 px。
 - `input.drag(start, end, *, button='left', steps=0, human=None)`：拖放。`steps=0`
   直接两点；`steps>=2` 分步移动（插件/画布类拖拽认路径，一次瞬移常被丢）。
   抬起在 `finally` 里补发，中途出错也不会把系统留在「按住」状态。

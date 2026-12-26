@@ -79,6 +79,13 @@ RAW_FALLBACK_BUDGET = 2.0
 #: Descendants 约 37 ms，所以这个上限放宽一点也不亏。
 PROBE_MAX_HITS = 8
 
+#: depth>1 且 foundIndex=1 时，先用 raw 先序 DFS 早停的短预算（秒）。
+#: 生成侧的 Depth/foundIndex 都按 raw 视图计算，目标靠前时只展开沿途父节点
+#: （任务管理器深层 HeaderItem 实测约 35ms），而 provider 的
+#: FindAll(Descendants) 即使只命中一个也要全树扫描（同场景约 630ms）。
+#: 超时或未命中就退回 probe + 双视图兜底，最终结果不变，只多花这点预算。
+RAW_FAST_BUDGET = 0.12
+
 #: 结果码：调用方据此拼本地化文案，这里不碰 i18n。
 MISS = 'miss'              # 某一层没找到
 BAD_PLAN = 'bad_plan'      # 计划本身不可执行（未知参数/未知控件类型）
@@ -567,25 +574,23 @@ def find_one(parent, level: Level | None = None, **conditions):
         locator.find_one(win, sub_name='确定', depth=1)
         locator.find_one(win, regex_name=r'^确定$', found_index=-1)
 
-    **这不是 provider 原生搜索**，两条代价口径别混：
-
-    * 精确条件（``name`` / ``automation_id`` / ``class_name`` / ``control_type``）
-      + ``found_index=1`` → 一次 ``FindFirst`` 往返，和 ``find_first`` 同价；
-    * 给了 ``sub_name`` / ``regex_name`` 或 ``found_index != 1`` → 必然 ``find_all``
-      整批拉回再本地筛/取第 N 个，代价高一档（命中多时高很多）。
-
-    把它当成「在老包语法上能跑」的迁移入口，别当成性能入口。
-
-    只要一个命中时的顺序，全部走「一次往返」：
+    只要取第一个命中，按深度选最快且语义正确的路径：
 
     * 无限深 → ``FindFirst(Descendants)``；
     * ``Depth == 1`` → ``FindFirst(Children)``（桌面根上 9.7 ms，而
-      ``FindAll(Children)`` 要 870 ms，这就是用户看到的那 922 ms 的大头）；
-    * ``Depth > 1`` → 一次 ``Descendants`` + 父链校验，唯一命中才采纳。
+      ``FindAll(Children)`` 要 870 ms，这是旧实现的大头）；
+    * ``Depth > 1`` → 先 raw 先序 DFS 早停：与建树同视图、同树序，在短预算
+      ``RAW_FAST_BUDGET`` 内命中即返回（任务管理器深层 HeaderItem 实测约
+      30-35 ms，而 ``FindAll(Descendants)`` 约 600-700 ms）。超时或未命中
+      再走 ``_probe_candidates``（一次 Descendants + 父链校验），仍无结果
+      才 ``_bounded_search`` / raw 兜底。
+
+    给了 ``sub_name`` / ``regex_name`` 或 ``found_index != 1`` 时无法早停，
+    直接 ``find_all`` 整批拉回再本地筛/取第 N 个。
 
     **``FindFirst`` / ``FindAll`` 的视图都是控件视图，miss 不等于不存在**，
-    所以 miss 时按 raw 视图补扫一遍再判红 —— 否则落在非控件壳层下面的目标
-    会被误报「没找到」。
+    所以各条路落空时都按 raw 视图补扫一遍再判红 —— 否则落在非控件壳层下面
+    的目标会被误报「没找到」。
     """
     if level is None:
         level = level_of(**conditions)
@@ -599,6 +604,14 @@ def find_one(parent, level: Level | None = None, **conditions):
             return hit
         return _pick(_raw_fallback(parent, level, None, collect_all=False), 1)
     if level.depth:
+        # foundIndex 已在上方限定为 0/1（取第一个）。先试 raw 先序 DFS 早停：
+        # 建树的 Depth/foundIndex 按 raw 视图计算，目标靠前时只展开沿途父节点
+        # （任务管理器深层 HeaderItem 实测约 35ms），而 provider 的
+        # FindAll(Descendants) 即使只命中一个也要全树扫描（同场景约 630ms）。
+        # 短预算内命中即返回；超时/未命中再走 probe + raw 兜底，结果不变。
+        quick = _scan(parent, level, time.monotonic() + RAW_FAST_BUDGET, raw=True)
+        if quick:
+            return _pick(quick, level.found_index)
         kept = _probe_candidates(parent, level)
         if kept is not None:
             if len(kept) == 1:

@@ -39,7 +39,20 @@ class KeyParsing(unittest.TestCase):
 class CoordinateNormalization(unittest.TestCase):
     def test_primary_screen_center_is_about_half(self):
         with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)):
-            self.assertEqual(I.normalize(960, 540), (32768, 32768))
+            # 宽高各 1920/1080：除数用 宽-1 后，正中是 960*65535/1919 与 540*65535/1079
+            self.assertEqual(I.normalize(960, 540), (32785, 32798))
+
+    def test_round_trip_is_pixel_exact(self):
+        """归一化必须可逆：送出去的坐标还原回像素还是同一个点。
+
+        以前除数用「宽高本身」，3840 宽屏上点 168 实际落在 167（差一个像素），
+        点 1 px 宽的目标就丢了。这里对整条边抽样做往返校验。
+        """
+        with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 3840, 1080)):
+            for x in (0, 1, 2, 168, 1919, 1920, 3838, 3839):
+                nx, _ = I.normalize(x, 0)
+                back = round(nx * 3839 / 65535)
+                self.assertEqual(back, x, f'x={x} 往返成 {back}')
 
     def test_negative_origin_screen_is_offset(self):
         """副屏在主屏左边（原点 -1920）时，点 (0,0) 必须落在虚拟屏里，不能跑到主屏。"""
@@ -49,7 +62,7 @@ class CoordinateNormalization(unittest.TestCase):
             self.assertEqual(ny, 0)
             # 主屏左上角 (0,0) 应该在虚拟屏的正中
             nx, ny = I.normalize(0, 0)
-            self.assertAlmostEqual(nx, 32768, delta=2)
+            self.assertAlmostEqual(nx, 32768, delta=30)
 
     def test_points_outside_virtual_screen_are_clamped(self):
         with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)):
@@ -84,11 +97,12 @@ class HumanLikeSwitch(unittest.TestCase):
 
     def test_default_is_off_and_fast_path_is_one_move_plus_one_click(self):
         self.assertFalse(I.human_like_profile()['enabled'])
-        with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)), \
+        with mock.patch.object(I.user32, 'SetCursorPos', return_value=1) as setpos, \
                 mock.patch.object(I, '_send') as sent:
             I.click(100, 200)
-        # 快速路径：1 次移动 + 1 批按键事件（不是逐步移动）
-        self.assertEqual(sent.call_count, 2)
+        # 快速路径：1 次直接定位（SetCursorPos）+ 1 批按键事件（不是逐步移动）
+        self.assertEqual(setpos.call_count, 1)
+        self.assertEqual(sent.call_count, 1)
 
     def test_set_returns_previous_profile(self):
         I.set_human_like(True, steps=8, duration=0.2)
@@ -128,22 +142,26 @@ class HumanLikeSwitch(unittest.TestCase):
     def test_human_click_moves_in_steps_then_clicks(self):
         I.set_human_like(True, steps=4, duration=0.04)
         with mock.patch.object(I, 'cursor_pos', return_value=(0, 0)), \
-                mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)), \
+                mock.patch.object(I.user32, 'SetCursorPos', return_value=1) as setpos, \
                 mock.patch.object(I, '_send') as sent, \
                 mock.patch.object(I.time, 'sleep'):
             I.click(40, 80)
-        # 4 步轨迹（末步 factor=1 已精确落点）+ 1 批按下抬起 = 5 次
-        # 0.2.14 前这里是无条件 6 次：轨迹跑完又补了一次 move_to（第三方复核建议-3）
-        self.assertEqual(sent.call_count, 5)
+        # 4 步轨迹（每步一次 SetCursorPos，末步 factor=1 精确落点）+ 1 批按下抬起
+        # 0.2.14 前这里是无条件多一次 move_to（第三方复核建议-3）；
+        # 0.2.26 起轨迹步进改走 SetCursorPos，不再产生输入事件
+        self.assertEqual(setpos.call_count, 4)
+        self.assertEqual(setpos.call_args_list[-1].args, (40, 80))
+        self.assertEqual(sent.call_count, 1)
 
     def test_single_call_override(self):
         I.set_human_like(False, steps=4, duration=0.04)
         with mock.patch.object(I, 'cursor_pos', return_value=(0, 0)), \
-                mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)), \
+                mock.patch.object(I.user32, 'SetCursorPos', return_value=1) as setpos, \
                 mock.patch.object(I, '_send') as sent, \
                 mock.patch.object(I.time, 'sleep'):
             I.click(40, 80, human=True)        # 全局关，单次开
-        self.assertEqual(sent.call_count, 5)
+        self.assertEqual(setpos.call_count, 4)
+        self.assertEqual(sent.call_count, 1)
         self.assertFalse(I.human_like_profile()['enabled'])
         self.assertFalse(I.human_like_profile()['enabled'])
 
@@ -181,9 +199,25 @@ class HumanLikeSwitch(unittest.TestCase):
 
 
 class MultiScreenFlags(unittest.TestCase):
-    """双屏坐标：ABSOLUTE 必须配 VIRTUALDESK，否则 x 按主屏宽度折算。"""
+    """坐标定位：默认走 SetCursorPos（像素精确），raw=True 才走 SendInput 绝对坐标。"""
 
-    def test_move_carries_virtualdesk(self):
+    def test_move_uses_setcursorpos_by_default(self):
+        """默认不产生输入事件，直接用 SetCursorPos 落点（绝对坐标在双屏机上偏 0~3 px）。"""
+        with mock.patch.object(I.user32, 'SetCursorPos', return_value=1) as setpos, \
+                mock.patch.object(I, '_send') as sent:
+            I.move_to(883, 127)
+        setpos.assert_called_once_with(883, 127)
+        sent.assert_not_called()
+
+    def test_move_falls_back_to_sendinput_when_setcursorpos_fails(self):
+        with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 3840, 1080)), \
+                mock.patch.object(I.user32, 'SetCursorPos', return_value=0), \
+                mock.patch.object(I, '_send') as sent:
+            I.move_to(883, 127)
+        flags = sent.call_args_list[0].args[0].u.mi.dwFlags
+        self.assertTrue(flags & I.MOUSEEVENTF_ABSOLUTE)
+
+    def test_move_raw_carries_virtualdesk(self):
         seen = []
 
         def fake_send(*inputs):
@@ -191,7 +225,7 @@ class MultiScreenFlags(unittest.TestCase):
 
         with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 3840, 1080)), \
                 mock.patch.object(I, '_send', side_effect=fake_send):
-            I.move_to(883, 127)
+            I.move_to(883, 127, raw=True)
         flags = seen[0].u.mi.dwFlags
         self.assertTrue(flags & I.MOUSEEVENTF_ABSOLUTE)
         self.assertTrue(flags & I.MOUSEEVENTF_VIRTUALDESK)
@@ -200,32 +234,37 @@ class MultiScreenFlags(unittest.TestCase):
     def test_normalize_uses_virtual_width(self):
         with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 3840, 1080)):
             nx, _ = I.normalize(883, 127)
-        self.assertAlmostEqual(nx / 65535 * 3840, 883, delta=2)
+        # 还原口径也必须是 宽-1，否则「用宽还是宽-1」这件事在这里被悄悄放过
+        self.assertAlmostEqual(nx / 65535 * 3839, 883, delta=1)
 
-    def test_click_also_uses_virtualdesk_after_fix(self):
-        """click 的定位走 move_to，所以同一处修好即生效（回归护栏）。"""
-        with mock.patch.object(I, '_send') as sent, \
-                mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 3840, 1080)):
+    def test_click_puts_cursor_on_point_then_clicks_in_place(self):
+        """click 的定位走 move_to；按键事件只带 DOWN/UP，不再夹带坐标。"""
+        with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 3840, 1080)), \
+                mock.patch.object(I.user32, 'SetCursorPos', return_value=1) as setpos, \
+                mock.patch.object(I, '_send') as sent:
             I.click(2000, 300)
-        flags = sent.call_args_list[0].args[0].u.mi.dwFlags
-        self.assertTrue(flags & I.MOUSEEVENTF_VIRTUALDESK)
+        setpos.assert_called_once_with(2000, 300)
+        flags = [e.u.mi.dwFlags for c in sent.call_args_list for e in c.args]
+        self.assertIn(I.MOUSEEVENTF_LEFTDOWN, flags)
+        self.assertIn(I.MOUSEEVENTF_LEFTUP, flags)
+        self.assertTrue(all(not (f & I.MOUSEEVENTF_MOVE) for f in flags))
 
 
 class HoldParameter(unittest.TestCase):
     def test_hold_sleeps_between_down_and_up(self):
-        with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)), \
+        with mock.patch.object(I.user32, 'SetCursorPos', return_value=1), \
                 mock.patch.object(I, '_send') as sent, \
                 mock.patch.object(I.time, 'sleep') as slept:
             I.click(10, 10, hold=0.05)
-        self.assertEqual(sent.call_count, 3)          # 移动 + 按下 + 抬起（不再合批）
+        self.assertEqual(sent.call_count, 2)          # 按下 + 抬起（定位走 SetCursorPos）
         slept.assert_called_once_with(0.05)
 
     def test_no_hold_is_single_batch(self):
-        with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)), \
+        with mock.patch.object(I.user32, 'SetCursorPos', return_value=1), \
                 mock.patch.object(I, '_send') as sent, \
                 mock.patch.object(I.time, 'sleep') as slept:
             I.click(10, 10, count=2)
-        self.assertEqual(sent.call_count, 2)          # 移动 + 一批按下抬起
+        self.assertEqual(sent.call_count, 1)          # 一批按下抬起
         slept.assert_called_once_with(I.DOUBLE_CLICK_GAP)
 
     def test_click_center_forwards_hold(self):

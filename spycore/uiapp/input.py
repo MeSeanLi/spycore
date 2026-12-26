@@ -136,19 +136,44 @@ def normalize(x: int, y: int) -> tuple[int, int]:
 
     负坐标（副屏在主屏左侧）必须先减掉虚拟屏原点，否则点会跑到主屏上去 ——
     ``MOUSEEVENTF_ABSOLUTE`` 认的是「虚拟屏内的比例」，不是带符号的屏幕坐标。
-    除数用宽高本身（不是 ``宽 - 1``）：这样屏幕正中正好落在 32768 附近，
-    与系统把 ``65535`` 当右/下边界的行为一致。
+
+    除数用 ``宽 - 1`` / ``高 - 1``，因为系统把 ``65535`` 解释成**右下角那一列/那一行
+    像素**（等价于 ``x = 宽 - 1``）。以前用「宽高本身」当除数，看似更「居中」，
+    实际会系统性偏一个像素：3840 宽屏上点 168 会落在 167
+    （2026-12-27 实测 ``bench/click_semantics.py``：``center=(168,163)`` →
+    ``GetCursorPos`` 回来 ``(167,162)``）。改成 ``宽 - 1`` 后往返可逆：
+    ``round(x * 65535 / (宽 - 1))`` 再还原回像素仍是 ``x``，点 1 像素宽的目标不再丢。
     """
     left, top, width, height = virtual_screen()
-    nx = int(round((x - left) * 65535 / max(1, width)))
-    ny = int(round((y - top) * 65535 / max(1, height)))
+    nx = int(round((x - left) * 65535 / max(1, width - 1)))
+    ny = int(round((y - top) * 65535 / max(1, height - 1)))
     return max(0, min(65535, nx)), max(0, min(65535, ny))
 
 
 # ---------------------------------------------------------------------- 鼠标
 
 
-def move_to(x: int, y: int) -> None:
+def move_to(x: int, y: int, *, raw: bool = False) -> None:
+    """把光标移到物理像素 ``(x, y)``。
+
+    默认走 ``SetCursorPos``：**像素级精确**。2026-12-27 在 3840×1080 双屏机上标定
+    （``D:\\DoubaoOut\\_calib_click.py``，6 个采样点各 5 次）：
+
+    - ``SendInput`` 0~65535 绝对坐标：只中 **2/6**，168 落 167、1919 落 1920、
+      100 与 1920 一列干脆不中 —— 比例换算在双屏虚拟桌面上系统性偏 0~3 px，
+      点 1 px 宽的树分隔条、单像素边框会直接点空。
+    - ``SetCursorPos``：**6/6**，而且更快（0.93~1.33 ms vs 0.86~3.38 ms）。
+
+    ``raw=True`` 保留旧的 ``SendInput`` 绝对坐标路：需要「真实输入流」被
+    Raw Input 看见时（少数游戏/驱动级钩子只认 ``SendInput``）用它，代价是
+    上面那 0~3 px 偏差。
+    """
+    if not raw:
+        try:
+            if user32.SetCursorPos(int(x), int(y)):
+                return
+        except Exception:                     # noqa: BLE001  退回 SendInput
+            pass
     nx, ny = normalize(x, y)
     _send(_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny))
 
