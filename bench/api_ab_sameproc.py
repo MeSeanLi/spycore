@@ -25,6 +25,19 @@ r"""同进程交替 A/B：把老包和 spycore 装进同一个解释器，逐次
 采样 `--iters` 次，取每轮中位，再取轮中位的中位。交替是为了让机器漂移同时落在两边，
 取中位是为了不让个别 GC/重绘尖峰主导结论。
 
+**2026-12-27 起加了三件抗负载的东西**（起因：本机 20 次采样中位忙率 55.5%，
+只有 1 次低于 30%，"等空载"这个前提在这台 4 核机器上不成立）：
+
+1. **每轮翻转顺序**（偶数轮 new 先、奇数轮 old 先）。只按一种顺序跑，"谁先跑"会决定
+   谁吃缓存冷启动与瞬时抢占。`--no-flip` 可关掉，用来验证翻转本身没引入偏差。
+2. **每轮记录环境忙率**（`GetSystemTimes` 前后快照）。窗口短到量不出忙率时记 `None`
+   并显示"窗口过短"，不假装 0%（给 0 会读成"机器完全空闲"，是最误导的一种数）。
+3. **判级只看比值**：绝对值受环境支配，只有同一采样窗口内交替出来的比值能回答
+   "我们比老包多花多少"。同时打印比值 p25~p75，跨度 >0.30 的直接判"不可判"。
+
+反例（本轮真实踩到）：3 轮 × 8 次时 `name` 报 1.23x，看着像短板；加到 15 轮 × 40 次
+就是 1.01x（p25~p75 0.96~1.13）。轮次不够的"落后"结论基本都是假的。
+
 覆盖范围
 --------
 两档，都是「同一件事」的严格对等：
@@ -67,11 +80,39 @@ import json
 import statistics
 import sys
 import time
+from ctypes import wintypes
 
 import uiautomation as old
 from spycore.uiapp import quick
 
 u32 = ctypes.windll.user32
+k32 = ctypes.windll.kernel32
+
+
+def _ft(ft):
+    return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+
+
+def system_times():
+    """(idle, kernel, user) 三个 64 位计数器；kernel 已含 idle。"""
+    idle, kern, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+    if not k32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)):
+        raise ctypes.WinError()
+    return _ft(idle), _ft(kern), _ft(user)
+
+
+def busy_pct(t0, t1):
+    """两个 GetSystemTimes 快照之间的全系统忙率（%）。
+
+    ``GetSystemTimes`` 的粒度约 15.6 ms：一轮只有一两次微小调用（几十 µs）时，
+    两个快照可能完全相同，delta 全为 0。那种窗口量不出忙率，返回 ``None``——
+    给 0.0 会假装成"机器完全空闲"，是最误导的一种数。
+    """
+    (i0, k0, u0), (i1, k1, u1) = t0, t1
+    total = (k1 - k0) + (u1 - u0)
+    if total <= 0:
+        return None
+    return 100.0 * (total - (i1 - i0)) / total
 
 
 class RECT(ctypes.Structure):
@@ -130,30 +171,85 @@ def find_target(title):
     return 0
 
 
-def compare(name, fn_new, fn_old, iters, rounds):
+def _quartiles(values):
+    """返回 (p25, 中位, p75)；空表给 0。"""
+    if not values:
+        return 0.0, 0.0, 0.0
+    s = sorted(values)
+    n = len(s)
+    return s[n // 4], statistics.median(s), s[min(n - 1, 3 * n // 4)]
+
+
+def _pearson(xs, ys):
+    """负载与比值之间的皮尔逊相关；样本不足或方差为 0 时给 None。"""
+    n = len(xs)
+    if n < 4:
+        return None
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    syy = sum((y - my) ** 2 for y in ys)
+    if sxx <= 0 or syy <= 0:
+        return None
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    return sxy / (sxx * syy) ** 0.5
+
+
+def compare(name, fn_new, fn_old, iters, rounds, flip=True):
+    """一个场景的交替 A/B。
+
+    抗负载的三件事：
+    1. **每轮翻转顺序**（偶数轮 new 先、奇数轮 old 先）：谁先跑谁吃缓存冷启动与瞬时抢占，
+       只按一种顺序跑，快慢会被"谁是第一个"决定。
+    2. **每轮记录全系统忙率**：机器降不到空载时，至少能说明这批数字是在多忙的机器上量的，
+       并检查比值是否随忙率漂移（漂移大就等于结论没成立）。
+    3. **判级看比值不看绝对值**：两侧在同一次采样窗口里交替，环境噪声同时落在两边，
+       比值才是"我们比老包多花多少"。
+    """
     for _ in range(10):
         fn_new()
         fn_old()
     per_round = []
-    for _ in range(rounds):
+    for r in range(rounds):
         ns, os_ = [], []
+        t0 = system_times()
+        new_first = (not flip) or (r % 2 == 0)
         for _ in range(iters):
-            ns.append(timed(fn_new))
-            os_.append(timed(fn_old))
-        per_round.append((statistics.median(ns), statistics.median(os_)))
+            if new_first:
+                ns.append(timed(fn_new))
+                os_.append(timed(fn_old))
+            else:
+                os_.append(timed(fn_old))
+                ns.append(timed(fn_new))
+        t1 = system_times()
+        per_round.append((statistics.median(ns), statistics.median(os_), busy_pct(t0, t1)))
+
     new = statistics.median(x[0] for x in per_round)
     ole = statistics.median(x[1] for x in per_round)
-    drift = max(abs(a - b) for a, b in per_round) / max(new, ole) * 100.0
+    ratios = [a / b for a, b, _ in per_round if b > 0]
+    loads = [ld for _, _, ld in per_round if ld is not None]
+    r25, rmid, r75 = _quartiles(ratios)
+    lmid = statistics.median(loads) if loads else None
+    corr = _pearson(loads, [ratios[i] for i, (_, _, ld) in enumerate(per_round) if ld is not None])
+    drift = max(abs(a - b) for a, b, _ in per_round) / max(new, ole) * 100.0
     print(
         f'{name:15s} new {new:7.4f} ms | old {ole:7.4f} ms | new/old {new / ole:5.2f}x'
-        f' | 轮间最大漂移 {drift:4.1f}%'
+        f' | 比值 p25~p75 {r25:5.2f}~{r75:5.2f}x'
+        f' | 环境忙率中位 ' + ('窗口过短' if lmid is None else f'{lmid:4.1f}%')
+        + f' | 轮间最大漂移 {drift:4.1f}%'
+        + (f' | 负载相关 r={corr:+.2f}' if corr is not None else '')
     )
     return {
         'new_ms': round(new, 4),
         'old_ms': round(ole, 4),
         'ratio': round(new / ole, 3),
+        'ratio_p25': round(r25, 3),
+        'ratio_p75': round(r75, 3),
+        'ratio_spread': round(r75 - r25, 3),
         'round_drift_pct': round(drift, 1),
-        'rounds': [[round(a, 4), round(b, 4)] for a, b in per_round],
+        'load_pct_median': None if lmid is None else round(lmid, 1),
+        'load_ratio_corr': None if corr is None else round(corr, 2),
+        'rounds': [[round(a, 4), round(b, 4), None if ld is None else round(ld, 1)]
+                   for a, b, ld in per_round],
     }
 
 
@@ -164,7 +260,24 @@ def main(argv=None):
     ap.add_argument('--rounds', type=int, default=6, help='轮数')
     ap.add_argument('--only', default='', help='只跑这些场景，逗号分隔')
     ap.add_argument('--out', default='', help='结果 JSON 落盘路径')
+    ap.add_argument('--no-flip', action='store_true',
+                    help='不让顺序轮换（默认每轮翻转 new/old 先后）')
+    ap.add_argument('--priority', default='high', choices=['normal', 'high'],
+                    help='bench 进程自身的优先级，默认 high：本机常驻负载抢 CPU 时别把自己饿死')
     args = ap.parse_args(argv)
+
+    prio_set = 'normal'
+    if args.priority == 'high':
+        HIGH_PRIORITY_CLASS = 0x00000080
+        # 必须显式声明 argtypes/restype：GetCurrentProcess 返回伪句柄 -1，
+        # 不声明就会被截成 32 位 int，SetPriorityClass 直接拒（本轮实测就是栽在这）。
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        k32.SetPriorityClass.restype = wintypes.BOOL
+        if k32.SetPriorityClass(k32.GetCurrentProcess(), HIGH_PRIORITY_CLASS):
+            prio_set = 'high'
+        else:
+            print('SetPriorityClass 失败，按 normal 跑', file=sys.stderr)
 
     hwnd = find_target(args.title)
     if not hwnd:
@@ -255,6 +368,8 @@ def main(argv=None):
                        'rect': [r.left, r.top, r.right, r.bottom], 'point': [cx, cy]},
             'iters': args.iters,
             'rounds': args.rounds,
+            'order_flip': not args.no_flip,
+            'priority': prio_set,
             'scenario': {},
         }
         result['probe_name'] = probe
@@ -264,7 +379,26 @@ def main(argv=None):
                 result['scenario'][name] = {'skipped': '靶窗里探不到非空名字'}
                 continue
             fn_new, fn_old = table[name]
-            result['scenario'][name] = compare(name, fn_new, fn_old, args.iters, args.rounds)
+            result['scenario'][name] = compare(
+                name, fn_new, fn_old, args.iters, args.rounds, flip=not args.no_flip
+            )
+
+        print('\n--- 判级（只看比值；本机降不到空载，绝对值不当基线）---')
+        buckets = {'领先': [], '持平': [], '落后': [], '不可判': []}
+        for name, sc in result['scenario'].items():
+            if 'ratio' not in sc:
+                continue
+            if sc['ratio_spread'] > 0.30:
+                buckets['不可判'].append(f'{name}({sc["ratio"]:.2f}x, p25~p75 跨 {sc["ratio_spread"]:.2f})')
+            elif sc['ratio'] <= 0.90:
+                buckets['领先'].append(f'{name}({sc["ratio"]:.2f}x)')
+            elif sc['ratio'] <= 1.10:
+                buckets['持平'].append(f'{name}({sc["ratio"]:.2f}x)')
+            else:
+                buckets['落后'].append(f'{name}({sc["ratio"]:.2f}x)')
+        for key, items in buckets.items():
+            print(f'  {key}: ' + ('、'.join(items) if items else '—'))
+        result['verdict'] = {k: v for k, v in buckets.items()}
 
     if args.out:
         with open(args.out, 'w', encoding='utf-8', newline='\n') as fp:

@@ -316,6 +316,12 @@ def wheel(clicks: int, x: int | None = None, y: int | None = None, *,
 
     老包没有对等件（它的 ``Control.Scroll`` 只在有 ScrollPattern 的控件上有效），
     有些窗口/列表根本不实现 ScrollPattern，只有滚轮事件能动 —— 这就是它的用途。
+
+    **连续调用会被合并**：无间隔连发 ``wheel(-1)`` + ``wheel(2)``，目标窗口实测
+    只收到一条 ``WHEEL delta=120``（``-120+240``，WB 第六轮复核
+    ``evidence/capture_0224.json`` → ``wheel_events``）。这是 Win32 消息队列在
+    合成同向事件，不是本层丢包。要逐格生效就在两次调用之间 sleep（0.01~0.02 s
+    通常够）；想一次滚多格就直接给 ``clicks=±N``，别再循环。
     """
     clicks = int(clicks)
     if not clicks:
@@ -327,7 +333,7 @@ def wheel(clicks: int, x: int | None = None, y: int | None = None, *,
 
 
 def drag(start: tuple[int, int], end: tuple[int, int], *, button: str = 'left',
-         steps: int = 0, human: bool | None = None) -> None:
+         steps: int = 0, human: bool | None = None, step_delay: float = 0.0) -> None:
     """从 ``start`` 拖到 ``end``（物理像素）：按下 → 走 → 抬起。
 
     ``steps`` 是中间移动的分段数：0 表示「按下后直接跳到位再抬起」（最快，多数
@@ -337,11 +343,20 @@ def drag(start: tuple[int, int], end: tuple[int, int], *, button: str = 'left',
     ``human=None`` 跟随全局拟人化开关（会走缓动曲线，代价几十毫秒级）；
     拖拽本身对轨迹敏感，所以这里**不**默认开。
 
+    ``step_delay``（0.2.25）：每段移动之间停多久（秒），默认 0 = 不停。
+    **为什么需要它**：Win32 会把同一消息队列里紧邻的 ``WM_MOUSEMOVE`` 合并，
+    无间隔连发 8 段时目标窗口实测只收到 2~3 条（WB 第六轮复核，
+    ``evidence/capture_0224.json`` → ``drag_stepped_events``）；同理
+    ``wheel(-1)`` 紧跟 ``wheel(2)`` 会被合成一条 ``delta=120``。要逐段轨迹/逐格
+    滚轮就自己给间隔（0.01~0.02 s 通常够），或者调用方在两格之间自己 sleep。
+
     失败安全：中途抛异常也一定补一次「抬起」——否则整个系统会停在「左键按住」
     状态，用户手动也点不动，这是这类脚本最容易造成的现场事故。
     """
     if button not in ('left', 'right', 'middle'):
         raise ValueError(f'不支持的按键 {button!r}')
+    if step_delay < 0:
+        raise ValueError('step_delay 不能为负')
     down, up = {'left': (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
                 'right': (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
                 'middle': (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)}[button]
@@ -362,6 +377,8 @@ def drag(start: tuple[int, int], end: tuple[int, int], *, button: str = 'left',
             for index in range(1, steps + 1):
                 move_to(sx + (ex - sx) * index // steps,
                         sy + (ey - sy) * index // steps)
+                if step_delay:
+                    time.sleep(step_delay)
     finally:
         _send(_mouse(up, *normalize(ex, ey)))
 

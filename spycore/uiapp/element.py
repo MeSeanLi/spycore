@@ -21,8 +21,8 @@ from .errors import (UiaAccessDenied, UiaError, UiaPatternUnsupported, UiaStale,
 from .patterns import PATTERN_IDS, interface_name
 from .props import (EXTRA_PROPERTY_IDS, PID_IS_CONTROL_ELEMENT,
                     PID_NATIVE_WINDOW_HANDLE, PROPERTY_IDS,
-                    control_type_legacy_name, control_type_name, default_for, live_value,
-                    normalize)
+                    control_type_id, control_type_legacy_name, control_type_name,
+                    default_for, live_value, normalize)
 from .runtime import SCOPE_CHILDREN, SCOPE_DESCENDANTS, Runtime
 
 # 跨线程使用 Element 时是「提醒」还是「直接拒绝」。默认提醒：老代码里确有
@@ -551,6 +551,27 @@ class Element:
 
     # ---------------------------------------------------------------- 查找
 
+    @staticmethod
+    def _type_id_of(value) -> int:
+        """``control_type`` 条件值归一成整数 id；解析不出来就抛，绝不下沉成 0。
+
+        为什么必须在这里拦：``property_condition(PID, 0)`` 会让 provider 直接回
+        ``E_INVALIDARG``（comtypes 里看到的是裸 ``COMError(-2147024809, '参数错误')``），
+        调用方拿到的是一条跟「控件类型写错了」毫无关系的报错。传字符串
+        ``'NoSuchType'`` 以前就是这样炸的（WB 第六轮复核实测）。
+        """
+        if isinstance(value, bool):
+            raise UiaError('control_type 不接受布尔值', op='condition')
+        if isinstance(value, int):
+            return value
+        text = str(value).strip()
+        if text.isdigit():
+            return int(text)
+        type_id = control_type_id(text)
+        if not type_id:
+            raise UiaError(f'未知控件类型 {value!r}', op='condition')
+        return type_id
+
     def _condition(self, *, name=None, class_name=None, automation_id=None, control_type=None):
         self._guard_thread()
         rt = self._runtime
@@ -562,7 +583,8 @@ class Element:
         if automation_id is not None:
             build.append(rt.property_condition(PROPERTY_IDS['automation_id'], automation_id))
         if control_type is not None:
-            build.append(rt.property_condition(PROPERTY_IDS['control_type'], control_type))
+            build.append(rt.property_condition(PROPERTY_IDS['control_type'],
+                                               self._type_id_of(control_type)))
         return rt.and_condition(*build) if build else rt.true_condition
 
     def find_all(self, *, scope: int = SCOPE_DESCENDANTS, cached: bool = True,

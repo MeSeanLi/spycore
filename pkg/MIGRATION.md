@@ -10,7 +10,7 @@
 |---|---|---|
 | `auto.WindowControl(Name='记事本')` | `quick.window('记事本')` | 先 `FindWindowW` 拿句柄再 `ElementFromHandle`，本机 1.3 ms；`cached=True` 时不吃快路 |
 | `auto.WindowControl(Name='x', searchDepth=1)` | `quick.window('x')` | 快路本身就只认顶层标题 |
-| 需要 hwnd/标题/类名一起看 | `quick.find_top_window('x')` | 返回 **dict**（不是 Element），要 Element 用 `quick.window` |
+| 需要 hwnd/标题/类名一起看 | `quick.find_top_window('x')` | 返回 **dict**（六键，含 `hwnd`），要 Element 就用 `find_top_window('x', as_element=True)` 或 `quick.window`；dict 可跨线程，Element 不可 |
 | `auto.ControlFromHandle(hwnd)` | `quick.element_from_handle(hwnd)` | 拿不到回 `None` |
 | `auto.ControlFromPoint(x, y)` | `quick.element_from_point(x, y)` | 屏外/失败回 `None`，不编假坐标 |
 | `auto.GetFocusedControl()` | `quick.focused_element()` | 任意线程可调 |

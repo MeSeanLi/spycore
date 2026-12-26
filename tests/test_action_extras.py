@@ -138,6 +138,26 @@ class MouseEventTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             I.drag((0, 0), (1, 1), button='super')
 
+    # --- 0.2.25：WB 第六轮建议-⑤（连续事件被 Win32 合并）---
+    def test_drag_step_delay_sleeps_between_steps(self):
+        """给了 step_delay 就每段之间停一次，不多不少（steps 次）。"""
+        I.HUMAN_LIKE = False
+        with mock.patch.object(I, 'move_to'), mock.patch.object(I.time, 'sleep') as sleep:
+            I.drag((0, 0), (40, 0), steps=4, step_delay=0.02)
+        self.assertEqual(sleep.call_count, 4)
+        sleep.assert_called_with(0.02)
+
+    def test_drag_zero_step_delay_never_sleeps(self):
+        """默认 0 就是一点不睡——把速度留给调用方决定，别偷偷加延迟。"""
+        I.HUMAN_LIKE = False
+        with mock.patch.object(I, 'move_to'), mock.patch.object(I.time, 'sleep') as sleep:
+            I.drag((0, 0), (40, 0), steps=4)
+        self.assertEqual(sleep.call_count, 0)
+
+    def test_drag_negative_step_delay_rejected(self):
+        with self.assertRaises(ValueError):
+            I.drag((0, 0), (1, 1), step_delay=-0.1)
+
 
 class PixelColorTests(unittest.TestCase):
     def test_outside_virtual_screen_returns_none(self):

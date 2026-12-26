@@ -294,6 +294,11 @@ def _from_hwnd_by_title(title: str) -> Element | None:
     hwnd = _hwnd_by_title(title)
     if not hwnd:
         return None
+    return _element_by_title(hwnd, title)
+
+
+def _element_by_title(hwnd: int, title: str) -> Element | None:
+    """已知句柄 → 元素，并核对 ``name``。句柄再查一遍的事留给调用方省掉。"""
     try:
         el = element_from_handle(hwnd)
     except Exception:                         # noqa: BLE001  快路失败就退回慢路
@@ -331,19 +336,27 @@ def top_level() -> list[dict]:
     return out
 
 
-def _window_data(el) -> dict:
+def _window_data(el, hwnd=None) -> dict:
     """``identify()`` + ``hwnd``：窗口找回来之后最常接着要的就是句柄。
 
     为什么单独加这个键而不改进 ``identify()``：``identify`` 是「纯身份数据」的公共口径
     （顶层枚举、点位探测都在用），给它塞一个 UIA 之外的字段会让那些调用方多读一次
     ``NativeWindowHandle``。只有「按标题找窗口」这条路本来就有句柄（快路是句柄反查），
     慢路也只多一次属性读，所以补在这里。
+
+    ``hwnd`` 参数（0.2.25）：**快路已经知道句柄了就把句柄传进来**，别再读一次
+    ``NativeWindowHandle``。WB 第六轮复核在自建 Win32 HWND Proxy 靶窗上量到
+    「默认 dict 比 as_element 慢 2.206×」，其中就含这一次多余读；原生 provider 上
+    单次读约 0.15 ms，这次省下来的是每次调用的固定开销。
     """
     data = identify(el)
-    try:
-        data['hwnd'] = int(el.native_window_handle)
-    except Exception:                      # noqa: BLE001  读不到就给 0，不抛
-        data['hwnd'] = 0
+    if hwnd is None:
+        try:
+            data['hwnd'] = int(el.native_window_handle)
+        except Exception:                  # noqa: BLE001  读不到就给 0，不抛
+            data['hwnd'] = 0
+    else:
+        data['hwnd'] = int(hwnd)
     return data
 
 
@@ -364,16 +377,28 @@ def find_top_window(title: str, *, as_element: bool = False):
     * ``as_element=True``：直接返回**活元素**，与 :func:`window` 同一个东西。
       两个入口从此只是「要数据还是要元素」的差别，不用再记两套名字。
 
-    ``as_element=True`` 时**必须**在当前线程的 COM 上下文里调（与其它返回
-    ``Element`` 的入口一致）：这里刻意不自建 ``com_apartment()``，因为临时上下文
-    一关，返回的元素就作废了 —— 那种「拿到手就是废的」比找不到更难查。
+    ``as_element=True`` 时元素属于**调用线程的 COM 套间**：主线程没有显式写
+    ``with com_apartment()`` 也能拿到活元素并读属性（隐式套间就够，WB 第六轮复核
+    实测），但**不要跨线程复用** —— 跨线程读只会拿到一条 ``RuntimeWarning``
+    （0.2.3 的护栏设计，不是硬错误），值对不对取决于隐式 marshaling，别赌。
+    这里刻意不自建 ``com_apartment()``，因为临时上下文一关，返回的元素就作废了
+    —— 那种「拿到手就是废的」比找不到更难查。要跨线程就先取默认 dict。
+
+    代价（WB 实测，自建 Win32 HWND Proxy 靶窗上每个属性读约 20 ms 的极端环境）：
+    默认 dict 比 ``as_element`` 慢 2.2×，因为 ``identify()`` 顺带读了 5 个属性。
+    0.2.25 起快路把已知句柄直接复用，省掉重复的 ``NativeWindowHandle`` 读；
+    原生 provider 上单次读约 0.15 ms，这点差距可以忽略，但「要数据还是要元素」
+    这个选择本身还是要按用途选。
     """
     from .runtime import SCOPE_CHILDREN
 
     if title:
-        fast = _from_hwnd_by_title(title)
-        if fast is not None:
-            return fast if as_element else _window_data(fast)
+        hwnd = _hwnd_by_title(title)
+        if hwnd:
+            fast = _element_by_title(hwnd, title)
+            if fast is not None:
+                # 句柄从 Win32 来，是已知量；别再让 provider 读一次 NativeWindowHandle。
+                return fast if as_element else _window_data(fast, hwnd)
     if as_element:
         try:
             return root_element().find_first(scope=SCOPE_CHILDREN, cached=False,

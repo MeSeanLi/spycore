@@ -171,26 +171,108 @@ class WindowDataTests(unittest.TestCase):
 
         self.assertEqual(quick._window_data(Boom('WT'))['hwnd'], 0)
 
+    # --- 0.2.25：快路已知句柄就不再读 NativeWindowHandle ---
+    def test_known_hwnd_skips_property_read(self):
+        class Boom(FakeElement):
+            @property
+            def native_window_handle(self):
+                raise AssertionError('快路已知句柄时不该再读 NativeWindowHandle')
+
+        data = quick._window_data(Boom('WT'), 3477720)
+        self.assertEqual(data['hwnd'], 3477720)
+        self.assertEqual(set(data), {'type', 'name', 'aid', 'class_name',
+                                     'runtime_id', 'hwnd'})
+
+    def test_known_hwnd_wins_over_element_value(self):
+        """hwnd 参数是 Win32 给的，比元素自己的属性更可信（元素可能是代理窗）。"""
+        data = quick._window_data(FakeElement('WT', hwnd=1), 777)
+        self.assertEqual(data['hwnd'], 777)
+
 
 class FindTopWindowTests(unittest.TestCase):
-    def test_fast_path_returns_dict_with_hwnd(self):
-        fake = FakeElement('目标窗', hwnd=99)
-        with mock.patch.object(quick, '_from_hwnd_by_title', return_value=fake):
+    def test_fast_path_returns_dict_with_win32_hwnd(self):
+        fake = FakeElement('目标窗')
+        with mock.patch.object(quick, '_hwnd_by_title', return_value=99), \
+                mock.patch.object(quick, '_element_by_title', return_value=fake):
             data = quick.find_top_window('目标窗')
         self.assertEqual(data['name'], '目标窗')
+        # fake 自己的 native_window_handle 是 0；拿到 99 就证明句柄来自 Win32 快路
         self.assertEqual(data['hwnd'], 99)
 
     def test_as_element_returns_element(self):
         fake = FakeElement('目标窗', hwnd=99)
-        with mock.patch.object(quick, '_from_hwnd_by_title', return_value=fake):
+        with mock.patch.object(quick, '_hwnd_by_title', return_value=99), \
+                mock.patch.object(quick, '_element_by_title', return_value=fake):
             self.assertIs(quick.find_top_window('目标窗', as_element=True), fake)
 
+    def test_name_mismatch_falls_back_to_slow_path(self):
+        """句柄拿到但名字不符 → 不吃快路，退回去搜（不能把像的当命中）。"""
+        with mock.patch.object(quick, '_hwnd_by_title', return_value=99), \
+                mock.patch.object(quick, '_element_by_title', return_value=None), \
+                mock.patch.object(quick, 'root_element',
+                                  side_effect=RuntimeError('no uia')):
+            self.assertIsNone(quick.find_top_window('目标窗'))
+
     def test_missing_returns_none(self):
-        with mock.patch.object(quick, '_from_hwnd_by_title', return_value=None), \
+        with mock.patch.object(quick, '_hwnd_by_title', return_value=0), \
                 mock.patch.object(quick, 'root_element',
                                   side_effect=RuntimeError('no uia')):
             self.assertIsNone(quick.find_top_window('不存在'))
             self.assertIsNone(quick.find_top_window('不存在', as_element=True))
+
+
+class TypeIdZeroTests(unittest.TestCase):
+    """WB 第六轮建议-①：判零必须落在 ``_as_type_id`` 这个公共咽喉上。
+
+    0.2.24 只在 ``level_of`` 里判，``parse([('Control', {'ControlType': '拼错'})])``
+    照样静默给出 ``Level(type=0)``——条件被悄悄丢掉，搜出来一堆无关元素。
+    """
+
+    def test_as_type_id_rejects_unknown(self):
+        with self.assertRaises(locator.LocatorError):
+            locator._as_type_id('NoSuchType')
+
+    def test_parse_rejects_unknown_control_type_param(self):
+        with self.assertRaises(locator.LocatorError):
+            locator.parse([('Control', {'ControlType': 'NoSuchType'})])
+
+    def test_parse_keeps_valid_types(self):
+        self.assertEqual(locator.parse([('Button', {})])[0].control_type, 50000)
+        self.assertEqual(
+            locator.parse([('Control', {'ControlType': 'Button'})])[0].control_type, 50000)
+
+    def test_known_names_still_resolve(self):
+        self.assertEqual(locator._as_type_id('Button'), 50000)
+        self.assertEqual(locator._as_type_id(50000), 50000)
+        self.assertEqual(locator._as_type_id('50000'), 50000)
+
+
+class ElementConditionTypeTests(unittest.TestCase):
+    """``control_type`` 传字符串/拼错名字时要翻译成 UiaError，不能炸裸 COMError。"""
+
+    def test_int_passthrough(self):
+        from spycore.uiapp.element import Element
+        self.assertEqual(Element._type_id_of(50000), 50000)
+
+    def test_name_resolved(self):
+        from spycore.uiapp.element import Element
+        self.assertEqual(Element._type_id_of('Button'), 50000)
+
+    def test_numeric_string_resolved(self):
+        from spycore.uiapp.element import Element
+        self.assertEqual(Element._type_id_of('50000'), 50000)
+
+    def test_unknown_name_raises_uia_error(self):
+        from spycore.uiapp.element import Element
+        from spycore.uiapp.errors import UiaError
+        with self.assertRaises(UiaError):
+            Element._type_id_of('NoSuchType')
+
+    def test_bool_rejected(self):
+        from spycore.uiapp.element import Element
+        from spycore.uiapp.errors import UiaError
+        with self.assertRaises(UiaError):
+            Element._type_id_of(True)
 
 
 if __name__ == '__main__':

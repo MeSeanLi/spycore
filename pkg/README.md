@@ -411,6 +411,64 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+### 0.2.25（2026-12-27）
+
+来源：第三方第六份独立复核（0.2.24，阻断 0 / 严重 0 / 建议 5）。五条里两条是真 bug/真开销，
+三条是口径与可用性。
+
+**1. 控件类型写错，现在每个入口都会报错（复核建议-①）**
+
+`control_type_id()` 对未知名字**返回 0 而不抛**（老包抛 `KeyError`）。0.2.24 只在
+`locator.level_of()` 里判了一次零，结果 `parse` 那条路照样静默给出 `Level(type=0)` ——
+条件被悄悄丢掉，搜出来一堆无关元素。判零已下沉到 `_as_type_id()`（所有入口的公共咽喉）：
+
+```python
+locator.level_of(control_type='NoSuchType')      # LocatorError
+locator.parse([('Control', {'ControlType': 'NoSuchType'})])   # LocatorError（0.2.24 是静默 0）
+win.find_first(control_type='NoSuchType')        # UiaError（0.2.24 是裸 COMError 参数错误）
+```
+
+顺带把 `Element` 的条件构造统一翻译：传字符串 `'Button'` 会自己解析成 50000，拼错就抛
+`UiaError`。以前把 `0` 塞进 `property_condition` 会让 provider 回 `E_INVALIDARG`，调用方
+看到的是「参数错误」，跟「类型名写错」毫无关系。
+
+**2. `find_top_window` 快路不再重复读句柄（复核建议-②）**
+
+复核在自建 Win32 HWND Proxy 靶窗上量到：默认 dict 比 `as_element=True` 慢 **2.206×**
+（230.43 ms vs 104.63 ms，那个 provider 单次属性读约 20 ms）。原因之一是快路**已经知道
+句柄**（`FindWindowW` 拿的），却又让 provider 读了一次 `NativeWindowHandle`。现在把已知
+句柄直接复用：
+
+```python
+data = quick.find_top_window('资源监视器')   # hwnd 来自 Win32，不再多读一次属性
+```
+
+剩下 2.2× 差距的本质是「`identify()` 要读 5 个属性」—— 那是「要数据」的固有成本。原生
+provider 上单次读约 0.15 ms，这点差别可以忽略；要省就选 `as_element=True`，要跨线程就用 dict。
+
+**3. 连续滚轮 / 连续 `WM_MOUSEMOVE` 会被 Win32 合并（复核建议-⑤）**
+
+实测：无间隔连发 `wheel(-1)` + `wheel(2)`，目标窗口只收到一条 `WHEEL delta=120`
+（`-120+240`）；`drag(steps=8)` 无间隔发 8 段，目标只收到 2~3 条 `WM_MOUSEMOVE`。
+这是消息队列在合成同向事件，不是本层丢包。`drag` 因此新增 `step_delay`：
+
+```python
+input.wheel(-1); time.sleep(0.02); input.wheel(-1)      # 要逐格就自己间隔
+input.drag(a, b, steps=12, step_delay=0.015)            # 要逐段轨迹就给步进延时
+```
+
+默认 `step_delay=0`（一点不睡）：速度留给调用方决定，本层不偷偷加延迟。
+
+**4. 两条只改文档（复核建议-③④）**
+
+- `as_element=True`：主线程没写 `with com_apartment()` 也能拿到活元素并读属性（隐式套间够用），
+  但**不要跨线程复用**——跨线程只会得到一条 `RuntimeWarning`（0.2.3 的护栏），值对不对
+  取决于隐式 marshaling，别赌。`MIGRATION.md` 同步。
+- `wait` 的 `timeout` 依然**不是硬截止**：预算 0.6 s 实测等 1.063 s，预算 0.8 s 曾等出
+  6.029 s（时间花在单次 COM 调用内部，Python 侧打断不了）。要硬截止请在外面套线程/进程。
+
+门禁：`1402 → 1417 passed`、`29 skipped`、`323 subtests`（新增 15 条单测），`pyflakes` 干净。
+
 ### 0.2.24（2026-12-27）
 
 来源：第三方第五份独立复核（0.2.22，阻断 0 / 严重 0 / 建议 5）。这一版把五条建议全部落地，

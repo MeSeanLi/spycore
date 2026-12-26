@@ -213,10 +213,14 @@ def _as_type_id(value) -> int | None:
         return int(text) or None
     if text in CONTROL_TYPE_LEGACY_IDS:
         return CONTROL_TYPE_LEGACY_IDS[text]
-    try:
-        return control_type_id(text)
-    except KeyError:
-        raise LocatorError(f'未知控件类型 {value!r}') from None
+    type_id = control_type_id(text)
+    # ``control_type_id()`` 对未知名字**返回 0 而不抛**（老包抛 ``KeyError``）。
+    # 只写 ``except KeyError`` 永远不会触发，拼错的类型名会变成「条件被悄悄丢掉」，
+    # 搜出来的东西跟要求无关，比直接报错难查得多。判零就放在这里，是所有入口
+    # （``parse`` / ``level_of`` / ``find_one`` …）的公共咽喉。
+    if not type_id:
+        raise LocatorError(f'未知控件类型 {value!r}')
+    return type_id
 
 
 def _as_index(value) -> int:
@@ -536,11 +540,10 @@ def level_of(*, control_type=None, name=None, class_name=None,
         raise LocatorError('depth 必须是非负整数')
     type_id = None
     if control_type is not None:
+        # 是的，``_as_type_id`` 现在自己就会对未知名字抛。这里不再判一次：
+        # 两处判零的结果是「修了一处、忘了另一处」——0.2.24 就栽在这，只补了
+        # ``level_of``，``parse`` 那条路照样静默返回 ``Level(type=0)``。
         type_id = _as_type_id(control_type)
-        # control_type_id() 对未知名字**返回 0** 而不是抛（与老包的 KeyError 不同），
-        # 这里必须自己判一次：不判的话条件会被悄悄丢掉，搜出来的东西跟要求无关。
-        if not type_id:
-            raise LocatorError(f'未知控件类型 {control_type!r}')
     return Level(
         control_type=type_id,
         name=name,
