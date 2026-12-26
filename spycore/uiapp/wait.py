@@ -15,6 +15,11 @@ import time
 from .errors import UiaError, UiaTimeout, is_stale
 from .props import PROPERTY_IDS, live_value
 
+#: 紧凑轮询（``interval=0``）轮空多少次后开始退避，以及退避两档的睡眠时长。
+ZERO_INTERVAL_BACKOFF_AFTER = 50
+ZERO_INTERVAL_FIRST_SLEEP = 0.001
+ZERO_INTERVAL_MAX_SLEEP = 0.01
+
 #: 判断「元素还活着」用的属性：ControlType 每个元素都有，且是最便宜的一项。
 _ALIVE_PID = PROPERTY_IDS['control_type']
 
@@ -46,17 +51,47 @@ def wait_until(predicate, timeout: float = 5.0, interval: float = 0.05, *,
     开始时先判一次，``timeout<=0`` 就是「只判一次」。每次睡眠取
     ``interval`` 与「距截止还剩多少」的较小值，不会因为 interval 设得比
     timeout 还大而白等。
+
+    ``interval=0`` 是紧凑轮询：首命中不睡（实测动作生效就在毫秒内，第一次读
+    往往就中）。**连续 50 次还没中**说明目标确实慢，这时自动退到 1 ms、10 ms
+    两档，避免长时间空转把一个核打满；超时消息里会写明轮询次数，便于判断是
+    「等太短」还是「目标没反应」。
     """
     deadline = clock() + max(0.0, float(timeout))
+    polls = 0
     while True:
+        polls += 1
         result = predicate()
         if result:
             return result
         now = clock()
         left = deadline - now
         if left <= 0:
-            raise UiaTimeout(f'等待{what}超时（{timeout:g}s）', op='wait')
-        sleep(min(float(interval), left))
+            raise _timeout(what, now - (deadline - max(0.0, float(timeout))),
+                           polls, timeout)
+        sleep(min(_pause(interval, polls), left))
+
+
+def _pause(interval: float, polls: int) -> float:
+    """这一次该睡多久。紧凑模式到 50 次开始退避，避免长等待时空转。"""
+    interval = float(interval)
+    if interval > 0:
+        return interval
+    if polls < ZERO_INTERVAL_BACKOFF_AFTER:
+        return 0.0
+    if polls < ZERO_INTERVAL_BACKOFF_AFTER * 4:
+        return ZERO_INTERVAL_FIRST_SLEEP
+    return ZERO_INTERVAL_MAX_SLEEP
+
+
+def _timeout(what: str, elapsed: float, polls: int, budget: float) -> UiaTimeout:
+    """超时异常：把**实际**等了多久、轮询几次写进消息与属性，不只报配置值。"""
+    error = UiaTimeout(
+        f'等待{what}超时：实际等 {elapsed:.3f}s（预算 {budget:g}s）/ 轮询 {polls} 次未成立',
+        op='wait')
+    error.elapsed = elapsed
+    error.polls = polls
+    return error
 
 
 def wait_exists(element, timeout: float = 5.0, interval: float = 0.05, *,

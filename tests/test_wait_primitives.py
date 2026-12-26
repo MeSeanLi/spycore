@@ -187,5 +187,66 @@ class ActionWaitTests(unittest.TestCase):
                          clock=time.monotonic, sleep=time.sleep)
 
 
+
+class TimeoutDiagnostics(unittest.TestCase):
+    """超时消息必须带实际耗时与轮询次数（0.2.11 的文档承诺，0.2.12 才兑现）。"""
+
+    def test_message_carries_actual_elapsed_and_polls(self):
+        clk = FakeClock()
+        with self.assertRaises(UiaTimeout) as ctx:
+            W.wait_until(lambda: False, timeout=0.1, interval=0.05,
+                         clock=clk.clock, sleep=clk.sleep, what='计数+1')
+        message = str(ctx.exception)
+        self.assertIn('0.100', message)          # 实际等到的秒数
+        self.assertIn('轮询 3 次', message)      # 0 / 0.05 / 0.10
+        self.assertEqual(ctx.exception.polls, 3)
+        self.assertAlmostEqual(ctx.exception.elapsed, 0.10, places=6)
+
+    def test_zero_timeout_reports_single_poll(self):
+        clk = FakeClock()
+        with self.assertRaises(UiaTimeout) as ctx:
+            W.wait_until(lambda: False, timeout=0, interval=0.1,
+                         clock=clk.clock, sleep=clk.sleep)
+        self.assertEqual(ctx.exception.polls, 1)
+        self.assertEqual(ctx.exception.elapsed, 0.0)
+
+    def test_message_distinguishes_short_budget_from_slow_target(self):
+        clk = FakeClock()
+        with self.assertRaises(UiaTimeout) as ctx:
+            W.wait_change(lambda: 'a', 'a', timeout=0.03, interval=0.01,
+                          clock=clk.clock, sleep=clk.sleep, what='值变化')
+        self.assertIn('预算 0.03s', str(ctx.exception))
+        self.assertIn('实际等', str(ctx.exception))
+
+
+class ZeroIntervalBackoff(unittest.TestCase):
+    """interval=0 紧凑轮询：首命中不睡，轮空 50 次后退避，别把一个核打满。"""
+
+    def test_no_sleep_before_threshold(self):
+        self.assertEqual(W._pause(0, 1), 0.0)
+        self.assertEqual(W._pause(0, W.ZERO_INTERVAL_BACKOFF_AFTER - 1), 0.0)
+
+    def test_backs_off_then_caps(self):
+        self.assertEqual(W._pause(0, W.ZERO_INTERVAL_BACKOFF_AFTER),
+                         W.ZERO_INTERVAL_FIRST_SLEEP)
+        self.assertEqual(W._pause(0, W.ZERO_INTERVAL_BACKOFF_AFTER * 4),
+                         W.ZERO_INTERVAL_MAX_SLEEP)
+        self.assertEqual(W._pause(0, 10 ** 6), W.ZERO_INTERVAL_MAX_SLEEP)
+
+    def test_explicit_interval_is_respected(self):
+        self.assertEqual(W._pause(0.02, 10 ** 6), 0.02)
+
+    def test_backoff_only_starts_after_many_polls(self):
+        clk = FakeClock()
+        state = {'n': 0}
+
+        def pred():
+            state['n'] += 1
+            return state['n'] >= 3
+
+        W.wait_until(pred, timeout=1, interval=0, clock=clk.clock, sleep=clk.sleep)
+        self.assertEqual(clk.sleeps, [0.0, 0.0])   # 前两次睡眠仍是"让出"而非真睡
+
+
 if __name__ == '__main__':
     unittest.main()

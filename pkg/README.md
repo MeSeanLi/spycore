@@ -17,7 +17,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.11`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.12`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -25,10 +25,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.11/spycore-0.2.11-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.12/spycore-0.2.12-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.11-py3-none-any.whl
+pip install spycore-0.2.12-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -199,7 +199,17 @@ D:\DoubaoOut\venv-orig\Scripts\python.exe bench\api_ab.py --stack old --rounds 3
 两件事要分开说清：
 
 1. **老包开箱那 500 ms 不是 COM 慢，是它自己睡的**。`uiautomation` 的每个动作末尾都有一句 `time.sleep(waitTime)`，`waitTime` 默认 `OPERATION_WAIT_TIME = 0.5`（`InvokePattern.Invoke`、`TogglePattern.Toggle`、`ValuePattern.SetValue`、`Control.Click` 全都有）。界面 2 ms 就变完了，它照样睡到 500 ms。传 `waitTime=0` 拿掉这个睡眠，才是「老包的极限」——所以上表把两个口径都列出来，不拿 500 ms 说事。
-2. **去掉睡眠后两栈基本持平（0.72×~1.09×）**，赢的地方还是「少跑一趟 COM」：`Invoke` 调用 0.72×、`SetValue` 0.85×、`Toggle` 后立刻读 0.89×；`Toggle` 那 1.09× 在噪声区（逐轮 2.30/4.49/2.97 vs 2.89/2.73/2.73，区间重叠）。**唯一的大差在鼠标点击**：老包 `Control.Click` 默认 `simulateMove=True`，会分很多小步平滑移动光标、每步都睡，实测 110 ms 起步；本层 `input.click_center` 直接定位，2.7 ms。
+2. **去掉睡眠后两栈基本持平（0.72×~1.09×）**，赢的地方还是「少跑一句 COM」：`Invoke` 调用 0.72×、`SetValue` 0.85×、`Toggle` 后立刻读 0.89×；`Toggle` 那 1.09× 在噪声区（逐轮 2.30/4.49/2.97 vs 2.89/2.73/2.73，区间重叠）。
+
+**鼠标点击的大差要拆成三份，不能一句 `simulateMove` 带过**（0.2.12 起按第三方独立复核的 2×2 矩阵重写）：
+
+| 分量 | 老包代价 | 本层 |
+|---|---|---|
+| 尾部硬睡 `waitTime=0.5` | 500 ms | 无 |
+| `Click()` 里写死的按住时长 `sleep(0.05)`（`waitTime=0` 也去不掉） | 50 ms | 默认 0，需要时传 `hold=0.05` |
+| `simulateMove=True` 的光标平滑移动 | 110 ms（起点近）~ 411 ms（783 px 远） | 默认直连；`human_like` 打开后 0.10 s 走完 |
+
+所以「同语义」（`simulateMove=False, waitTime=0`）下老包仍要 **51.8 ms**、本层 0.97 ms（**~52×**，第三方独立靶窗实测）；开箱口径（`simulateMove=True` + 默认 waitTime）远处点击是 **1033 ms vs 本层 1.1 ms**。上表那 2.69 ms vs 115 ms 是「默认档 vs 默认档」，别拿它当唯一结论。
 
 那「动作之后该等多久」怎么解决？老包的答案是猜一个固定时长，本层的答案是**等一个便宜的事实**（`spycore.uiapp.wait`）：
 
@@ -225,6 +235,36 @@ $env:PYTHONPATH='D:\ControlCatcher'; $env:PYTHONUTF8='1'
 D:\DoubaoOut\venv-orig\Scripts\python.exe bench\action_latency.py --stack old --old-nowait --rounds 3 --out old_nw.json
 D:\DoubaoOut\venv-orig\Scripts\python.exe bench\action_latency.py --stack old --rounds 3 --out old.json
 ```
+
+### 多屏：`ABSOLUTE` 必须配 `VIRTUALDESK`
+
+`0.2.12` 修掉一个历史缺陷：`move_to` 只发 `MOUSEEVENTF_ABSOLUTE`，没带 `MOUSEEVENTF_VIRTUALDESK`，
+于是 Windows 把 0~65535 按**主屏**宽度折算——双屏 3840×1080 下要 `x=883` 实际落到 `441`，副屏完全点不到。
+现在坐标按虚拟屏归一化、标志位也带 `VIRTUALDESK`，实测主屏 `(100,100)/(883,127)/(1910,1070)` 与
+副屏 `(2000,300)/(3700,900)` 落点误差 ≤1 px（归一化取整造成），副屏窗口上 `click_center` 与
+`actions.click` 均 3/3 命中。
+
+### 拟人轨迹是可关的开关，不是默认行为
+
+默认**不**拟人：一次 `SendInput` 直接到位（2.7 ms 级）。要人手轨迹（演示、拖拽、部分应用的「瞬移即非真人」试探）用开关：
+
+```python
+from spycore.uiapp import actions, input as I
+
+I.set_human_like(True)                  # 全局开：16 步 / 总 0.10 s / 缓入缓出
+I.set_human_like(True, steps=24, duration=0.3)   # 更慢更细
+I.set_human_like(False)                 # 关掉（默认）
+I.human_like_profile()                  # {'enabled': False, 'steps': 16, 'duration': 0.1}
+
+with I.human_like():                    # 只在这一段用
+    I.click_center(rect)
+
+I.click_center(rect, human=True)        # 或者单次覆盖
+actions.click(element, human=True, hold=0.05)    # 动作层也能带（仅坐标回退那条路有意义）
+```
+
+实测（副屏、起点距目标 647 px）：直连 24 ms / 拟人默认档 128 ms / 直连 `hold=0.05` 52 ms，
+三种全部 3/3 命中。代价是可控的：`steps` 与 `duration` 都由你定，不想要就一个 `False`。
 
 ## 线程与 COM
 
@@ -271,6 +311,7 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+- `0.2.12`：三条硬账。① **双屏点击坐标（阻断级，历史遗留）**：`input.move_to` 只发 `MOUSEEVENTF_ABSOLUTE` 未带 `MOUSEEVENTF_VIRTUALDESK`，Windows 按主屏宽度折算，双屏 3840×1080 下 `x=883` 实际落到 `441`、副屏完全点不到——第三方独立靶窗实测暴露，0.2.11 及以前一直存在。修后主屏三点 + 副屏两点落点误差 ≤1 px，副屏窗口 `click_center` / `actions.click` 各 3/3 命中。② **`wait` 超时诊断兑现承诺**：`UiaTimeout` 消息现在带「实际等 0.120s（预算 0.1s）/ 轮询 5 次未成立」，并把 `elapsed` / `polls` 挂到异常上；`interval=0` 紧凑轮询在轮空 50 次后自动退到 1 ms、200 次后退到 10 ms，不再长时间空转。③ **动作参数可调**：`input.click(..., hold=0.0)` 控制按下→抬起间隔（老包写死 0.05 s，`waitTime=0` 也去不掉，这正是同语义下它每次点击多 50 ms 的原因）；`input.set_human_like()` / `human_like()` 上下文 / 单次 `human=True` 提供拟人轨迹（16 步 / 0.10 s / 缓入缓出，默认关），`actions.click(element, human=..., hold=...)` 一并暴露。README 把「鼠标点击差异」从单一 `simulateMove` 归因改成分量拆分表（尾睡 500 ms + 按住 50 ms + 平滑移动 110~411 ms），并新增「多屏 VIRTUALDESK」「拟人轨迹是可关的开关」两节。
 - `0.2.11`：补上「动作层」这块一直没量的账，并把等待原语补齐。实测（`bench/action_latency.py` + `bench/action_target.ps1` WinForms 靶窗，3 轮 × 20 次取中位）——`uiautomation` 每个动作末尾硬睡 `OPERATION_WAIT_TIME = 0.5 s`，所以它**开箱**每次 Invoke/Toggle/SetValue 都是 503 ms 级；拿掉睡眠（`waitTime=0`）后两栈基本持平（Invoke 调用 0.72×、SetValue 0.85×、Toggle 后立刻读 0.89×、Toggle 1.09× 在噪声区），差别只在鼠标点击：老包 `Control.Click` 默认平滑移动光标 110 ms 起步，本层 2.7 ms。配套新增 `wait.wait_change(read, base)` / `wait.wait_value(element, expected)`：动作前取基线、动作后等它变，返回实际等待秒数、超时抛 `UiaTimeout`（消息带耗时与轮询次数），默认 `interval=0` 紧凑轮询——「点一下并确认生效」2.5 ms 级而不是 500 ms 级。README 新增「动作层：点一下到看见结果」一节（含两种口径的表与复跑命令），`bench/` 随包新增 `action_target.ps1` 与 `action_latency.py`，别人可以自己复跑。
 - `0.2.10`：第三方独立复核（WorkBuddy，对 0.2.9 轮子另建干净 venv、自写脚本）分级 **阻断 0 / 严重 0 / 建议 3**，三条全改：
   ① **结果消费段纳入保护**：`find_all` 原来在重试循环之外读 `found.Length` / `GetElement(i)`，一个「truthy 但坏掉」的数组会让裸 `ValueError('NULL COM pointer access')` 漏给调用方、只问 1 次。现在整段都在 `try` 里，NULL 一律算一次尝试（与「回 NULL 数组」「调用时抛 NULL」同口径），第 3 次仍 NULL 才抛 `UiaError`。

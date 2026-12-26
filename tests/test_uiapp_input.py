@@ -71,5 +71,167 @@ class ClickPoint(unittest.TestCase):
         clicked.assert_called_once()
 
 
+class HumanLikeSwitch(unittest.TestCase):
+    """拟人轨迹开关：默认关、可全局开、可单次覆盖、可当上下文用。"""
+
+    def setUp(self):
+        self.old = I.human_like_profile()
+        I.set_human_like(False, steps=16, duration=0.10)
+
+    def tearDown(self):
+        I.set_human_like(self.old['enabled'], steps=self.old['steps'],
+                         duration=self.old['duration'])
+
+    def test_default_is_off_and_fast_path_is_one_move_plus_one_click(self):
+        self.assertFalse(I.human_like_profile()['enabled'])
+        with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)), \
+                mock.patch.object(I, '_send') as sent:
+            I.click(100, 200)
+        # 快速路径：1 次移动 + 1 批按键事件（不是逐步移动）
+        self.assertEqual(sent.call_count, 2)
+
+    def test_set_returns_previous_profile(self):
+        I.set_human_like(True, steps=8, duration=0.2)
+        old = I.set_human_like(False)          # 只关开关，不动步数与时长
+        self.assertEqual(old, {'enabled': True, 'steps': 8, 'duration': 0.2})
+        self.assertEqual(I.human_like_profile(),
+                         {'enabled': False, 'steps': 8, 'duration': 0.2})
+
+    def test_context_manager_restores_even_on_error(self):
+        with self.assertRaises(RuntimeError):
+            with I.human_like(True, steps=4, duration=0.05):
+                self.assertTrue(I.human_like_profile()['enabled'])
+                raise RuntimeError('炸')
+        self.assertFalse(I.human_like_profile()['enabled'])
+        self.assertEqual(I.human_like_profile()['steps'], 16)
+
+    def test_human_move_interpolates_and_lands_exactly(self):
+        I.set_human_like(True, steps=5, duration=0.05)
+        points = []
+
+        def fake_move(x, y):
+            points.append((x, y))
+
+        with mock.patch.object(I, 'cursor_pos', return_value=(0, 0)), \
+                mock.patch.object(I, 'move_to', side_effect=fake_move), \
+                mock.patch.object(I.time, 'sleep') as slept:
+            I._move_human(100, 200)
+        self.assertEqual(len(points), 5)
+        self.assertEqual(points[-1], (100, 200))            # 最后一步必须精确到位
+        # smoothstep(0.2) = 0.104 → 第一步只走到 10% 左右（缓入）
+        self.assertEqual(points[0], (10, 21))
+        self.assertLess(points[0][0], points[1][0])
+        self.assertEqual(slept.call_count, 4)               # 最后一步之后不再睡
+        for call in slept.call_args_list:
+            self.assertAlmostEqual(call.args[0], 0.01, places=6)
+
+    def test_human_click_moves_in_steps_then_clicks(self):
+        I.set_human_like(True, steps=4, duration=0.04)
+        with mock.patch.object(I, 'cursor_pos', return_value=(0, 0)), \
+                mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)), \
+                mock.patch.object(I, '_send') as sent, \
+                mock.patch.object(I.time, 'sleep'):
+            I.click(40, 80)
+        # 4 步轨迹 + 1 次精确到位 + 1 批按键
+        self.assertEqual(sent.call_count, 6)
+
+    def test_single_call_override(self):
+        I.set_human_like(False, steps=4, duration=0.04)
+        with mock.patch.object(I, 'cursor_pos', return_value=(0, 0)), \
+                mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)), \
+                mock.patch.object(I, '_send') as sent, \
+                mock.patch.object(I.time, 'sleep'):
+            I.click(40, 80, human=True)        # 全局关，单次开
+        self.assertEqual(sent.call_count, 6)
+        self.assertFalse(I.human_like_profile()['enabled'])
+        self.assertFalse(I.human_like_profile()['enabled'])
+
+    def test_click_center_forwards_human(self):
+        with mock.patch.object(I, 'click') as clicked:
+            I.click_center((100, 200, 140, 240), human=True)
+        clicked.assert_called_once_with(120, 220, button='left', count=1, human=True)
+
+    def test_click_center_omits_human_when_not_given(self):
+        with mock.patch.object(I, 'click') as clicked:
+            I.click_center((100, 200, 140, 240))
+        clicked.assert_called_once_with(120, 220, button='left', count=1)
+
+    def test_unknown_cursor_falls_back_to_direct_move(self):
+        I.set_human_like(True, steps=8, duration=0.08)
+        with mock.patch.object(I, 'cursor_pos', return_value=None), \
+                mock.patch.object(I, 'move_to') as moved:
+            I._move_human(10, 20)
+        moved.assert_called_once_with(10, 20)
+
+    def test_cursor_already_at_target_does_nothing(self):
+        I.set_human_like(True, steps=8, duration=0.08)
+        with mock.patch.object(I, 'cursor_pos', return_value=(10, 20)), \
+                mock.patch.object(I, 'move_to') as moved:
+            I._move_human(10, 20)
+        moved.assert_not_called()
+
+    def test_ease_is_monotone_between_0_and_1(self):
+        values = [I._ease(i / 10) for i in range(11)]
+        self.assertEqual(values[0], 0.0)
+        self.assertEqual(values[-1], 1.0)
+        self.assertEqual(values, sorted(values))
+        self.assertAlmostEqual(values[5], 0.5)      # smoothstep 中点正好 0.5
+
+
+
+class MultiScreenFlags(unittest.TestCase):
+    """双屏坐标：ABSOLUTE 必须配 VIRTUALDESK，否则 x 按主屏宽度折算。"""
+
+    def test_move_carries_virtualdesk(self):
+        seen = []
+
+        def fake_send(*inputs):
+            seen.extend(inputs)
+
+        with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 3840, 1080)), \
+                mock.patch.object(I, '_send', side_effect=fake_send):
+            I.move_to(883, 127)
+        flags = seen[0].u.mi.dwFlags
+        self.assertTrue(flags & I.MOUSEEVENTF_ABSOLUTE)
+        self.assertTrue(flags & I.MOUSEEVENTF_VIRTUALDESK)
+        self.assertTrue(flags & I.MOUSEEVENTF_MOVE)
+
+    def test_normalize_uses_virtual_width(self):
+        with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 3840, 1080)):
+            nx, _ = I.normalize(883, 127)
+        self.assertAlmostEqual(nx / 65535 * 3840, 883, delta=2)
+
+    def test_click_also_uses_virtualdesk_after_fix(self):
+        """click 的定位走 move_to，所以同一处修好即生效（回归护栏）。"""
+        with mock.patch.object(I, '_send') as sent, \
+                mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 3840, 1080)):
+            I.click(2000, 300)
+        flags = sent.call_args_list[0].args[0].u.mi.dwFlags
+        self.assertTrue(flags & I.MOUSEEVENTF_VIRTUALDESK)
+
+
+class HoldParameter(unittest.TestCase):
+    def test_hold_sleeps_between_down_and_up(self):
+        with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)), \
+                mock.patch.object(I, '_send') as sent, \
+                mock.patch.object(I.time, 'sleep') as slept:
+            I.click(10, 10, hold=0.05)
+        self.assertEqual(sent.call_count, 3)          # 移动 + 按下 + 抬起（不再合批）
+        slept.assert_called_once_with(0.05)
+
+    def test_no_hold_is_single_batch(self):
+        with mock.patch.object(I, 'virtual_screen', return_value=(0, 0, 1920, 1080)), \
+                mock.patch.object(I, '_send') as sent, \
+                mock.patch.object(I.time, 'sleep') as slept:
+            I.click(10, 10, count=2)
+        self.assertEqual(sent.call_count, 2)          # 移动 + 一批按下抬起
+        slept.assert_called_once_with(I.DOUBLE_CLICK_GAP)
+
+    def test_click_center_forwards_hold(self):
+        with mock.patch.object(I, 'click') as clicked:
+            I.click_center((0, 0, 10, 10), hold=0.05)
+        clicked.assert_called_once_with(5, 5, button='left', count=1, hold=0.05)
+
+
 if __name__ == '__main__':
     unittest.main()

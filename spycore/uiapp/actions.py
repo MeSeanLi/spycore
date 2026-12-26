@@ -69,7 +69,7 @@ def _call(target, dotted: str, args):
 # ------------------------------------------------------------------ 鼠标类动作
 
 
-def _click(element, *, button='left', count=1):
+def _click(element, *, button='left', count=1, human=None, hold=0.0):
     """先试模式，再退回坐标点击；返回用掉的路径名，便于日志与排查。"""
     if count == 1 and button == 'left':
         for pattern_name, member in (('Invoke', 'Invoke'),
@@ -82,8 +82,24 @@ def _click(element, *, button='left', count=1):
                 return pattern_name
             except Exception:              # noqa: BLE001  模式存在但拒绝执行
                 continue
-    _input.click_center(_rect(element), button=button, count=count)
+    kwargs = {'button': button, 'count': count}
+    if human is not None:
+        kwargs['human'] = human
+    if hold:
+        kwargs['hold'] = hold
+    _input.click_center(_rect(element), **kwargs)
     return 'point'
+
+
+def click(element, *, button='left', count=1, human=None, hold=0.0):
+    """点一下元素：能用模式就用模式，不行才退坐标点击。返回用掉的路径名。
+
+    ``human`` 传 ``True`` 走拟人轨迹（见 :mod:`spycore.uiapp.input` 的
+    ``human_like`` 开关），``hold`` 是坐标点击时按下→抬起的间隔（秒）。
+    两个参数只对**坐标回退**这条路有意义：走 Invoke/DoDefaultAction 时不碰
+    鼠标，自然不会有人手轨迹。
+    """
+    return _click(element, button=button, count=count, human=human, hold=hold)
 
 
 def _sibling(element, step):

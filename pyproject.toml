@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spycore"
-version = "0.2.11"
+version = "0.2.12"
 description = "Fast, self-managed Windows UI Automation layer for Python (direct IUIAutomation, no wrapper package)"
 readme = "pkg/README.md"
 requires-python = ">=3.10"
