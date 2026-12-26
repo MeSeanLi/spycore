@@ -24,6 +24,8 @@ r"""场景级 A/B：不比单个 API，比「用户真要做的那件事」端�
 | `snapshot_cached` | 同上但走子树缓存（一次 FindAll 带 16 属性） | 老包无对等件，仍是逐节点读 |
 | `bulk_live` | 426 元素整窗取 name/type/rect，逐元素实时读 | 老包同一份递归 `GetChildren` |
 | `bulk_cached` | 同上但走缓存档（一次 FindAll 带 16 属性） | 老包无对等件 |
+| `nav_next_sibling` | 首个子级 → 下一个兄弟（只取一个） | 老包 `GetFirstChildControl().GetNextSiblingControl()` |
+| `nav_last_child` | 取最后一个个直接子级 | 老包 `GetLastChildControl()` |
 
 `click_physical` 的差距是**老包自身设计**（动作里夹睡眠），不是我们的封装优势；
 报数字时要在同一张表里标明这一点，别混着算。
@@ -231,6 +233,33 @@ def old_snapshot_cached(title):
 
 # ---------------------------------------------------------------- 跑
 
+def old_nav_next_sibling(hwnd):
+    """老包：先拿首个子级，再走一步兄弟。"""
+    first = old.ControlFromHandle(hwnd).GetFirstChildControl()
+    if first is None:
+        raise RuntimeError('老包没子级')
+    sib = first.GetNextSiblingControl()
+    return sib.Name if sib is not None else None
+
+
+def new_nav_next_sibling(hwnd):
+    first = quick.element_from_handle(hwnd).first_child()
+    if first is None:
+        raise RuntimeError('没子级')
+    sib = first.next_sibling()
+    return sib.name if sib is not None else None
+
+
+def old_nav_last_child(hwnd):
+    last = old.ControlFromHandle(hwnd).GetLastChildControl()
+    return last.Name if last is not None else None
+
+
+def new_nav_last_child(hwnd):
+    last = quick.element_from_handle(hwnd).last_child()
+    return last.name if last is not None else None
+
+
 def compare(name, fn_new, fn_old, iters, rounds):
     try:
         for _ in range(5):
@@ -296,6 +325,10 @@ def main(argv):
                       lambda: old_snapshot_tree(args.bulk_title)),
         'bulk_cached': (lambda: new_bulk_cached(args.bulk_title),
                         lambda: old_snapshot_tree(args.bulk_title)),
+        'nav_next_sibling': (lambda: new_nav_next_sibling(bulk),
+                             lambda: old_nav_next_sibling(bulk)),
+        'nav_last_child': (lambda: new_nav_last_child(bulk),
+                           lambda: old_nav_last_child(bulk)),
     }
     only = [s for s in args.only.split(',') if s]
     results = []
@@ -305,7 +338,7 @@ def main(argv):
         if name in ('read_kids', 'find_name', 'click_invoke', 'click_physical', 'set_edit') and not act:
             results.append({'name': name, 'skipped': '靶窗没开'})
             continue
-        if name in ('bulk_live', 'bulk_cached') and not bulk:
+        if name in ('bulk_live', 'bulk_cached', 'nav_next_sibling', 'nav_last_child') and not bulk:
             results.append({'name': name, 'skipped': '批量靶窗没开（bench\\bulk_target.ps1）'})
             continue
         if name in ('snapshot_tree', 'snapshot_cached') and not snap:
