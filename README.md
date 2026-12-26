@@ -399,6 +399,40 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+### 0.2.20（2026-12-26）
+
+补齐与老包 ``searchDepth`` 对等的能力：`find_all` / `find_first` 支持 `depth`。
+不传 `depth` 的老调用零影响（`scope` 默认值不变，有单测钉住）。
+
+```python
+win.find_all(control_type=control_type_id('Group'), depth=1)   # 只看直接子级
+win.find_first(depth=1, automation_id='BTN')                    # 等价于老的 searchDepth=1
+```
+
+两条实现路径，代价完全不同，别混着用：
+
+- `depth=1` → 直接换成 `scope=Children`，provider 只吐一层，**不做任何裁剪**。
+- `depth>=2` → 仍发 `Descendants`，再按**父链**裁剪（每命中一项、每层一次跨进程调用）。
+  这是**正确性过滤，不是加速器**：命中面大时反而更贵。
+
+真机实测（WinForms 批量靶，426 个元素，20 GroupBox × 20 Label）：
+
+| 调用 | 结果数 | 耗时 |
+|---|---|---|
+| `find_all(control_type=Group)` | 20 | 1698 ms |
+| `find_all(control_type=Group, depth=1)` | 20 | **87.8 ms**（19×） |
+| `find_all(control_type=Group, depth=2)` | 20 | 1590 ms |
+| `find_all(control_type=Text)` | 400 | 1510 ms |
+| `find_all(control_type=Text, depth=1)` | **0**（Label 不是直接子级） | **47.5 ms** |
+| `find_all(control_type=Text, depth=2)` | 400 | 2521 ms（比不裁还慢） |
+| `find_first(depth=1, control_type=Text)` | `None` | — |
+
+结论：**`depth=1` 是真提速（大树上十几倍），`depth>=2` 只买语义不买速度。**
+`depth` 传 0 / 负数 / 浮点 / 字符串 / `True` 一律在发查找之前抛 `ValueError`。
+
+门禁：`pytest tests` 新增 `tests/test_find_depth.py`（15 条，含「depth=1 一次父链都没走」
+「非法 depth 一次查找都没发」）与 `tests/test_find_depth_live.py`（4 条，靶窗不在自动 SKIP）。
+
 ### 0.2.19（2026-12-26）
 
 两处**运行时**改动，都针对「每个脚本都要付一次」的固定成本。
@@ -446,7 +480,7 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
    就一定更快」是错的，别再当卖点，只在实测赢的 provider 上用它。
 
 > 口径说明：这一批数字在与第三方复核**并行**（CPU 82~100%）的机器上采，比值为交替
-> 采样（双方同受干扰），绝对值只能当上界看。空载复测列为 0.2.20 第一件事。
+> 采样（双方同受干扰），绝对值只能当上界看。空载复测等第三方复核退出后补（见 0.2.20 节）。
 
 门禁：`pytest tests` **1278 passed / 29 skipped / 323 subtests**（新增 14 条：
 `tests/test_import_cost.py` 6 条钉「导入不拉 importlib.metadata」，`tests/test_window_fastpath.py`

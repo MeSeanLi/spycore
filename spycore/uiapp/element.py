@@ -467,7 +467,8 @@ class Element:
             build.append(rt.property_condition(PROPERTY_IDS['control_type'], control_type))
         return rt.and_condition(*build) if build else rt.true_condition
 
-    def find_all(self, *, scope: int = SCOPE_DESCENDANTS, cached: bool = True, **kwargs) -> list['Element']:
+    def find_all(self, *, scope: int = SCOPE_DESCENDANTS, cached: bool = True,
+                 depth: 'int | None' = None, **kwargs) -> list['Element']:
         """按属性条件批量查找。``cached=True`` 时一次带回 16 个属性。
 
         provider 可能**整类拒绝**带缓存请求的 Find（实测资源监视器对
@@ -491,7 +492,23 @@ class Element:
         WinForms 上本来就回 NULL，无法与「瞬时 NULL」区分，重试会让所有正常
         的「没找到」多问两趟，所以 ``find_first`` 的 ``None`` 同时表示这两种
         情况（见 README「find_first 的 None」一节）。
+
+        ``depth``（0.2.20 新增）：只认到第几层，``1`` 就是直接子级。
+
+        - ``depth=1`` 直接换成 ``scope=Children`` 走 provider 原生范围，**不需要裁剪**，
+          比 Descendants 再筛便宜得多（大树上尤其明显）。
+        - ``depth>=2`` 仍发 Descendants，再按**父链**裁剪：每个命中项向上走至多
+          ``depth`` 层，走到本元素才算数。代价是「每命中一项、每层一次跨进程调用」，
+          命中面很大时（成百上千）不要拿它当过滤网，改用更紧的 ``control_type``。
+        - 传了 ``depth`` 就以它为准，忽略 ``scope``。
+        - 祖先链用 ``parent()``（原始视图），与建树同一视图，不会错层。
         """
+        if depth is not None:
+            if isinstance(depth, bool) or not isinstance(depth, int) or depth < 1:
+                raise ValueError(f'depth 至少是 1（1 = 只看直接子级），收到 {depth!r}')
+            if depth == 1:
+                scope = SCOPE_CHILDREN          # 原生范围，provider 只管一层，无需裁剪
+                depth = None
         cond = self._condition(**kwargs)
         op = 'find_all_cached' if cached else 'find_all'
         last_exc = None
@@ -503,8 +520,11 @@ class Element:
                 if found is not None:
                     # 结果消费段也在保护内：合成出来的「truthy 坏数组」会在读
                     # Length/取元素时才抛 NULL，漏出去就是裸 ValueError。
-                    return [Element(self._runtime, found.GetElement(i), cached=cached)
+                    hits = [Element(self._runtime, found.GetElement(i), cached=cached)
                             for i in range(found.Length)]
+                    if depth is not None and depth > 1:
+                        hits = [el for el in hits if self._within_depth(el, depth)]
+                    return hits
             except Exception as exc:          # noqa: BLE001
                 # NULL 有两种形态：① 回一个值为 NULL 的数组指针（上面 _alive 归一）；
                 # ② comtypes 在访问时抛 ``ValueError: NULL COM pointer access``。
@@ -525,6 +545,25 @@ class Element:
         raise UiaError(f'provider 连 {_NULL_ARRAY_TRIES} 次都只{reason}（不是空结果）',
                        op=op) from last_exc
 
+    def _within_depth(self, el: 'Element', depth: int) -> bool:
+        """``el`` 是不是本元素 ``depth`` 层以内的后代（父链上溯判定）。
+
+        每层一次跨进程 ``GetParentElement``，命中面大时别拿它当过滤网。
+        ``same()`` 抛 :class:`UiaStale`（元素在中途没了）按「不在范围内」处理：
+        它已经不算本次结果，不该让整个查找失败。
+        """
+        cur = el
+        for _ in range(depth):
+            cur = cur.parent()
+            if cur is None:
+                return False
+            try:
+                if cur.same(self):
+                    return True
+            except UiaError:
+                return False
+        return False
+
     def _warn_cache_rejected(self, op: str, exc: BaseException) -> None:
         """缓存请求被 provider 拒绝：退化成实时读，但要留一条可查的痕迹。"""
         runtime = self._runtime
@@ -539,8 +578,24 @@ class Element:
                       '本次降级为实时读，元素不带缓存；要固定走实时请显式传 cached=False。',
                       RuntimeWarning, stacklevel=4)
 
-    def find_first(self, *, scope: int = SCOPE_DESCENDANTS, cached: bool = False, **kwargs) -> 'Element | None':
-        """查第一个命中项。默认走实时路径，因为只要一个元素时缓存是纯亏。"""
+    def find_first(self, *, scope: int = SCOPE_DESCENDANTS, cached: bool = False,
+                   depth: 'int | None' = None, **kwargs) -> 'Element | None':
+        """查第一个命中项。默认走实时路径，因为只要一个元素时缓存是纯亏。
+
+        ``depth``（0.2.20 新增）：``1`` 等于只看直接子级，直接换成 ``scope=Children``
+        的原生 ``FindFirst``，不裁剪、不额外往返；``>=2`` 用 ``find_all(depth=...)``
+        取第一个（会先把该层的命中项都取回来再裁，命中面大时慎用）。
+        """
+        if depth is not None:
+            if isinstance(depth, bool) or not isinstance(depth, int) or depth < 1:
+                raise ValueError(f'depth 至少是 1（1 = 只看直接子级），收到 {depth!r}')
+            if depth == 1:
+                scope = SCOPE_CHILDREN
+            else:
+                hits = self.find_all(scope=SCOPE_DESCENDANTS, cached=cached,
+                                     depth=depth, **kwargs)
+                return hits[0] if hits else None
+            depth = None
         cond = self._condition(**kwargs)
         op = 'find_first_cached' if cached else 'find_first'
         try:
