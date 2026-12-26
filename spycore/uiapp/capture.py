@@ -10,6 +10,7 @@
 - :func:`grab_window` —— 截一个窗口（``PrintWindow``，被遮住也能拿到内容）
 - :func:`save_bmp` / :func:`bmp_bytes` —— 存 24 位 BMP（无压缩、无外部库）
 - :class:`Shot`      —— 结果对象：``width`` / ``height`` / :meth:`Shot.pixel`
+- :class:`Template` / :func:`find_image` —— **按图找点**（容差模板匹配，同样不依赖 Pillow）
 
 口径
 ----
@@ -139,6 +140,21 @@ class Shot:
     def __repr__(self) -> str:
         return (f'Shot({self.width}x{self.height} at {self.left},{self.top}, '
                 f'{len(self.bgra)} B)')
+
+    def crop(self, rect) -> 'Shot':
+        """抠一块出来（``rect`` 用**屏幕坐标**，与 :func:`grab` 同口径）。"""
+        left, top, right, bottom = (int(v) for v in rect)
+        width, height = right - left, bottom - top
+        if width <= 0 or height <= 0:
+            raise ValueError(f'裁剪矩形无效：{rect!r}')
+        left, top = left - self.left, top - self.top
+        if left < 0 or top < 0 or left + width > self.width or top + height > self.height:
+            raise ValueError(f'裁剪矩形 {rect!r} 超出 {self!r}')
+        rows = []
+        for row in range(height):
+            start = ((top + row) * self.width + left) * 4
+            rows.append(self.bgra[start:start + width * 4])
+        return Shot(width, height, b''.join(rows), self.left + left, self.top + top)
 
     # ------------------------------------------------------------------ 存
     def save(self, path: str) -> int:
@@ -288,3 +304,273 @@ def save_bmp(shot: Shot, path: str) -> int:
     with open(path, 'wb') as handle:
         handle.write(data)
     return len(data)
+
+
+# ---------------------------------------------------------------------- 按图找点
+#
+# 为什么自己做：RPA 里「按图找位置」是最常用的一步（图标、图片按钮、Canvas 里画的
+# 东西，UIA 一个都拿不到）。Pillow + opencv 能算，但那两样加起来几十 MB，为一个
+# 「在泥里找这块图」不值当。这里用纯 Python 干同一件事，算法就是最朴素的容差模板
+# 匹配：逐像素比 BGR，差值超过 tolerance 就算不匹配；命中面足够大才算找到。
+#
+# 代价说清楚：纯 Python 比 OpenCV 慢一个量级（实测见 bench/template_probe.py）。
+# 所以接口留了 step（跳步粗搜）和 region（只搜一块），默认不铺满整屏。
+
+
+class Match:
+    """一次命中的结果：屏幕坐标 + 相似度。"""
+
+    __slots__ = ('left', 'top', 'width', 'height', 'score')
+
+    def __init__(self, left: int, top: int, width: int, height: int, score: float) -> None:
+        self.left = int(left)
+        self.top = int(top)
+        self.width = int(width)
+        self.height = int(height)
+        self.score = float(score)
+
+    @property
+    def center(self) -> tuple[int, int]:
+        """命中区域的中心（**屏幕坐标**，可直接喂给 ``input.click``）。"""
+        return self.left + self.width // 2, self.top + self.height // 2
+
+    def __repr__(self) -> str:
+        return (f'Match({self.width}x{self.height} at {self.left},{self.top}, '
+                f'score={self.score:.3f})')
+
+
+class Template:
+    """要找的那块图：宽高 + BGRA 字节（与 :class:`Shot` 同一套口径）。
+
+    来源三种：截出来的 :class:`Shot` 一块、自家写的 BMP 文件、已有的 BGRA 缓冲。
+    """
+
+    __slots__ = ('width', 'height', 'bgra')
+
+    def __init__(self, width: int, height: int, bgra: bytes) -> None:
+        self.width = int(width)
+        self.height = int(height)
+        self.bgra = bytes(bgra)
+        expected = self.width * self.height * 4
+        if len(self.bgra) != expected:
+            raise ValueError(f'模板像素长度不对：{len(self.bgra)} != {expected}')
+        if self.width <= 0 or self.height <= 0:
+            raise ValueError(f'模板尺寸无效：{self.width}x{self.height}')
+
+    @classmethod
+    def from_shot(cls, shot: Shot, rect=None) -> 'Template':
+        """从一张截图里抠一块当模板。``rect`` 是**屏幕坐标**，默认整张图。"""
+        if rect is None:
+            return cls(shot.width, shot.height, shot.bgra)
+        left, top, right, bottom = (int(v) for v in rect)
+        width, height = right - left, bottom - top
+        left, top = left - shot.left, top - shot.top
+        if width <= 0 or height <= 0:
+            raise ValueError(f'模板矩形无效：{rect!r}')
+        if left < 0 or top < 0 or left + width > shot.width or top + height > shot.height:
+            raise ValueError(f'模板矩形 {rect!r} 超出截图范围 {shot!r}')
+        rows = []
+        for row in range(height):
+            start = ((top + row) * shot.width + left) * 4
+            rows.append(shot.bgra[start:start + width * 4])
+        return cls(width, height, b''.join(rows))
+
+    @classmethod
+    def from_bytes(cls, width: int, height: int, bgra: bytes) -> 'Template':
+        return cls(width, height, bgra)
+
+    @classmethod
+    def from_bmp(cls, path: str) -> 'Template':
+        """读自家 :func:`save_bmp` 写出来的 BMP（24/32 位、上下行都认）。"""
+        with open(path, 'rb') as handle:
+            data = handle.read()
+        if len(data) < 54 or data[0:2] != b'BM':
+            raise ValueError(f'不是 BMP：{path}')
+        offset = int.from_bytes(data[10:14], 'little')
+        header_size = int.from_bytes(data[14:18], 'little')
+        width = int.from_bytes(data[18:22], 'little', signed=True)
+        height = int.from_bytes(data[22:26], 'little', signed=True)
+        bits = int.from_bytes(data[28:30], 'little')
+        if header_size < 40 or bits not in (24, 32) or width <= 0:
+            raise ValueError(f'只认 24/32 位 BMP：{path}（header={header_size}, bits={bits}）')
+        top_down = height < 0
+        height = abs(height)
+        stride = ((width * bits + 31) // 32) * 4
+        step = bits // 8
+        out = bytearray(width * height * 4)
+        for row in range(height):
+            src_row = row if top_down else height - 1 - row
+            start = offset + src_row * stride
+            line = data[start:start + width * step]
+            dst = row * width * 4
+            out[dst:dst + width * 4:4] = line[0::step]
+            out[dst + 1:dst + width * 4:4] = line[1::step]
+            out[dst + 2:dst + width * 4:4] = line[2::step]
+            if step == 3:
+                out[dst + 3:dst + width * 4:4] = b'\xff' * width
+        return cls(width, height, bytes(out))
+
+    def to_shot(self, left: int = 0, top: int = 0) -> Shot:
+        """转回一张 :class:`Shot`（存盘、取色、再当模板都行）。"""
+        return Shot(self.width, self.height, self.bgra, left, top)
+
+    def __repr__(self) -> str:
+        return f'Template({self.width}x{self.height})'
+
+
+def _anchor_offsets(width: int, height: int, count: int = 12):
+    """挑几个「先比这一格」的锚点（相对模板左上角，单位：像素）。"""
+    if width <= 0 or height <= 0:
+        return []
+    xs = sorted({0, width // 2, width - 1} | {width * i // 4 for i in range(1, 4)})
+    ys = sorted({0, height // 2, height - 1} | {height * i // 4 for i in range(1, 4)})
+    picks = []
+    for y in ys:
+        for x in xs:
+            picks.append((x, y))
+    if len(picks) <= count:
+        return picks
+    step = max(1, len(picks) // count)
+    return picks[::step][:count]
+
+
+def find_image(template, *, region=None, shot: Shot | None = None,
+               tolerance: int = 12, min_score: float = 0.85,
+               max_results: int = 1, step: int = 1,
+               max_candidates: int = 64) -> list[Match]:
+    """在屏幕（或给定的 :class:`Shot`）里找模板，返回命中的 :class:`Match` 列表。
+
+    - ``tolerance``：单通道允许的差值（0~255）。截图有抗锯齿/主题差异时给 10~20；
+      要精确比对给 0~2。**这是绝对容差**，不是百分比。
+    - ``min_score``：命中面足够大的门槛（``1 - 平均差/255``）。默认 0.85，
+      即平均每通道差不超过约 38。
+    - ``step``：跳步粗搜（1 = 逐像素）。大区域先用 2~4 粗搜，再在候选附近细搜。
+    - ``region``：只搜这块屏幕矩形 ``(left, top, right, bottom)``。
+    - ``max_results``：最多回几个（按分数降序，互相重叠的只留最好的那个）。
+    - ``max_candidates``：扫描顺序上最多收几个候选就收手（默认 64）。
+      这让最坏耗时有上界；要「全局最优」把 ``step`` 调小而不是把它调大。
+
+    返回空列表表示没找到 —— **不抛异常**：找不到是常态（用户换主题、窗口没开）。
+    """
+    if isinstance(template, str):
+        template = Template.from_bmp(template)
+    if not isinstance(template, Template):
+        raise TypeError(f'template 要 Template / BMP 路径，不是 {type(template).__name__}')
+    if tolerance < 0 or tolerance > 255:
+        raise ValueError(f'tolerance 超出 0~255：{tolerance!r}')
+    step = max(1, int(step))
+    if shot is None:
+        shot = grab(region)
+    elif region is not None:
+        raise ValueError('shot 与 region 只能给一个（region 由 grab 用）')
+
+    tw, th = template.width, template.height
+    if tw > shot.width or th > shot.height:
+        return []
+
+    hay = shot.bgra
+    stride = shot.width * 4
+    tpl = template.bgra
+    anchors = [(x, y, (y * tw + x) * 4) for x, y in _anchor_offsets(tw, th)]
+    max_delta = tolerance
+    # 锚点先用最靠前的 4 个筛：绝大多数位置在第一个锚点就被排除。
+    first_anchors = anchors[:4]
+
+    matches: list[Match] = []
+    limit_y = shot.height - th
+    limit_x = shot.width - tw
+    for y in range(0, limit_y + 1, step):
+        row_base = y * stride
+        for x in range(0, limit_x + 1, step):
+            base = row_base + x * 4
+            ok = True
+            for ax, ay, off in first_anchors:
+                index = base + ay * stride + ax * 4
+                if (abs(hay[index] - tpl[off]) > max_delta
+                        or abs(hay[index + 1] - tpl[off + 1]) > max_delta
+                        or abs(hay[index + 2] - tpl[off + 2]) > max_delta):
+                    ok = False
+                    break
+            if not ok:
+                continue
+            total = 0
+            pixel_count = 0
+            bad = False
+            for ty in range(th):
+                index = base + ty * stride
+                tindex = ty * tw * 4
+                for tx in range(tw):
+                    diff_b = hay[index] - tpl[tindex]
+                    if diff_b > max_delta or diff_b < -max_delta:
+                        bad = True
+                        break
+                    diff_g = hay[index + 1] - tpl[tindex + 1]
+                    if diff_g > max_delta or diff_g < -max_delta:
+                        bad = True
+                        break
+                    diff_r = hay[index + 2] - tpl[tindex + 2]
+                    if diff_r > max_delta or diff_r < -max_delta:
+                        bad = True
+                        break
+                    total += abs(diff_b) + abs(diff_g) + abs(diff_r)
+                    pixel_count += 1
+                    index += 4
+                    tindex += 4
+                if bad:
+                    break
+            if bad or not pixel_count:
+                continue
+            score = 1.0 - (total / (pixel_count * 3)) / 255.0
+            if score < min_score:
+                continue
+            matches.append(Match(shot.left + x, shot.top + y, tw, th, score))
+            if len(matches) >= max(max_candidates, max_results):
+                break
+        if len(matches) >= max(max_candidates, max_results):
+            break
+
+    if not matches:
+        return []
+    matches.sort(key=lambda item: item.score, reverse=True)
+    picked: list[Match] = []
+    for item in matches:
+        clash = False
+        for chosen in picked:
+            if (abs(item.left - chosen.left) < tw // 2 + 1
+                    and abs(item.top - chosen.top) < th // 2 + 1):
+                clash = True
+                break
+        if clash:
+            continue
+        picked.append(item)
+        if len(picked) >= max(1, int(max_results)):
+            break
+    return picked
+
+
+def find_image_center(template, **kwargs) -> tuple[int, int] | None:
+    """只要命中中心：找到返回 ``(x, y)``，没找到 ``None``。"""
+    found = find_image(template, **kwargs)
+    return found[0].center if found else None
+
+
+def find_anywhere(template, *, region=None, tolerance: int = 12, min_score: float = 0.9,
+                  step: int = 1, max_results: int = 1) -> list[Match]:
+    """``find_image`` 的「先截图再找」版本：不给 shot，直接抓 ``region``。
+
+    存在的意义只有一个：把「整屏逐像素要多久」摆在文档里，而不是让调用方猜。
+    实测（``bench/template_probe.py``，双屏 3840x1080、模板 160x32）：窗口 420x220
+    约 16 ms，整屏 3840x1080 逐像素约 1.05 s（step=4 约 69 ms，但只对齐整数倍）。
+    所以**优先给 region**，别默认整屏。
+
+    ``step>1`` 只在模板恰好落在整数倍位置上才命中（差 1 像素整块就对不上），
+    它适合「先粗筛看看有没有」而不是要精确坐标。
+    """
+    return find_image(template, region=region, tolerance=tolerance,
+                      min_score=min_score, step=step, max_results=max_results)
+
+
+def find_anywhere_center(template, **kwargs) -> tuple[int, int] | None:
+    """``find_anywhere`` 的简化版：只要命中中心。"""
+    found = find_anywhere(template, **kwargs)
+    return found[0].center if found else None

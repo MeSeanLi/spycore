@@ -24,13 +24,17 @@ from .errors import (
     UiaTimeout,
     UiaWrongThread,
 )
+from .events import Event, EventBus, Subscription, event_id_of, wait_for
 from .props import PROPERTY_IDS
 from .runtime import Runtime
 
 __all__ = [
     'Element',
+    'Event',
+    'EventBus',
     'PROPERTY_IDS',
     'Runtime',
+    'Subscription',
     'UiaAccessDenied',
     'UiaCancelled',
     'UiaError',
@@ -40,4 +44,6 @@ __all__ = [
     'UiaTargetGone',
     'UiaTimeout',
     'UiaWrongThread',
+    'event_id_of',
+    'wait_for',
 ]

@@ -17,6 +17,8 @@ $tests = @(
     'test_action_extras.py', 'test_capture_live.py',
     'test_window_entry_and_filter.py', 'test_window_entry_live.py',
     'test_physical_coords.py', 'test_semantics_028.py', 'test_deadline_028.py',
+    'test_events_offline.py', 'test_events_live.py',
+    'test_template_match.py', 'test_template_live.py',
     '__init__.py'
 )
 
@@ -41,6 +43,8 @@ Copy-Item "$src\bench\live_cache_check.py" "$dst\bench\live_cache_check.py" -For
 Copy-Item "$src\bench\action_target.ps1" "$dst\bench\action_target.ps1" -Force
 Copy-Item "$src\bench\action_latency.py" "$dst\bench\action_latency.py" -Force
 Copy-Item "$src\bench\scenarios.py" "$dst\bench\scenarios.py" -Force
+Copy-Item "$src\bench\events_probe.py" "$dst\bench\events_probe.py" -Force
+Copy-Item "$src\bench\template_probe.py" "$dst\bench\template_probe.py" -Force
 Copy-Item "$src\bench\bulk_target.ps1" "$dst\bench\bulk_target.ps1" -Force
 
 Get-ChildItem "$dst\tests\*.py" -ErrorAction SilentlyContinue | Remove-Item -Force

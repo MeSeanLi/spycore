@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.28`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.29`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -27,10 +27,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.28/spycore-0.2.28-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.29/spycore-0.2.29-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.28-py3-none-any.whl
+pip install spycore-0.2.29-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -368,6 +368,86 @@ actions.click(element, human=True, hold=0.05)    # 动作层也能带（仅坐�
 三种全部 3/3 命中。默认档共 **17 批 `SendInput` / 18 个事件**（16 步移动 + 1 批 down/up）——0.2.14 前是
 18 批 / 19 个事件，末尾那一次重复移动是多余的（轨迹末步 `factor=1` 已经精确落点），第三方复核抓到后去掉了。代价是可控的：`steps` 与 `duration` 都由你定，不想要就一个 `False`。
 
+## 事件订阅（0.2.29 起）
+
+老包只能轮询。`spycore.uiapp.events` 给一条专用 STA 线程 + 消息泵，把 UIA 的
+事件回调转成队列，调用方按需取：
+
+```python
+from spycore.uiapp import events, quick
+
+with quick.com_apartment():
+    win = quick.window('spycore-action-target')
+    bus = events.EventBus()                            # 一条事件线程，可挂多个订阅
+    sub = bus.listen('focus', None, maxsize=32)        # 焦点必须整桌面级：target=None
+    ...
+    got = events.wait_for('focus', None, timeout=2)    # 只等一条
+    sub.close()
+    bus.close()
+```
+
+- `EventBus().listen(event, target=None, scope=None, callback=None, properties=None, maxsize=256)`
+  回 `Subscription`：`get(timeout)` / `drain()` / `close()` / `received` / `dropped` / `errors`。
+- 事件名用字符串（`'focus'`、`'invoke'`、`'property'`、`'structure'`、`'window_opened'`…共 30 个），
+  也可以用 UIA 的整数 id；`events.EVENT_IDS` 是完整对照表。
+- `target` 传 `Element` 就只听它（含子树），传 `None` 听整个桌面。
+- `Element` 不能跨线程，所以 target 在注册时被压成纯数据（hwnd/automation_id/name/control_type），
+  事件线程里再重新解析回元素。
+
+**代价和天花板都测过，别按直觉用**：
+
+| 项 | 实测 |
+| --- | --- |
+| `AddFocusChangedEventHandler` 注册 | **360~390 ms**（UIA 在建全局钩子） |
+| 退订 | 6 ms |
+| Invoke / 结构 / 属性 事件注册（窗口级） | 1.5~3.3 ms |
+| 焦点事件投递延迟 | 12~14 ms |
+| 连续 10 次聚焦 | **只收到 1 条**（UIA 合并事件） |
+| 不泵消息 | 后续事件一条不来 |
+
+三条硬结论：
+1. **焦点事件是全局的**，`target` 必须传 `None`（UIA 只给桌面级入口），想「只听某个窗口的焦点」得自己按
+   hwnd 过滤；注册慢就是慢，别放进热循环。
+2. **事件会合并**，所以「收到几条」不能当「发生了几次」的判据，判据要落在状态上。
+3. **WinForms/Win32 混合控件走 MSAA 桥只上报焦点事件**，Invoke 事件一条不来。要判断「按钮被点了」请
+   用状态或像素，不要等事件。
+
+基准：`python bench/events_probe.py`（数字落 `D:\DoubaoOut\events_probe.json`）。
+
+## 按图找点（0.2.29 起）
+
+老包既没有截图也没有模板匹配。`spycore.uiapp.capture` 现在自带一份**纯 Python、零依赖**
+（不需要 Pillow / OpenCV / numpy）的容差模板匹配：
+
+```python
+from spycore.uiapp import capture
+
+shot = capture.grab_window(hwnd)                      # 或 capture.grab(region)
+tpl = capture.Template.from_shot(shot, rect)          # 从截图里抠一块当模板（屏幕坐标）
+for hit in capture.find_image(tpl, shot=shot, tolerance=8, min_score=0.9):
+    print(hit.left, hit.top, hit.score, hit.center)
+tpl.save('icon.bmp')                                  # 模板可存盘，下次直接读
+center = capture.find_anywhere_center(capture.Template.from_bmp('icon.bmp'),
+                                      region=(0, 0, 1920, 1080))
+```
+
+- `Template.from_shot` / `from_bytes` / `from_bmp` / `to_shot`，`Shot.crop(rect)`。
+- `find_image(template, region=, shot=, tolerance=12, min_score=0.85, max_results=1, step=1)`
+  回 `Match(left, top, width, height, score, center)`；互相重叠的只留分最高的。
+- `find_anywhere(...)` = 自己先截图再找，省一次 `grab` 的样板代码。
+
+**耗时（实测，双屏 3840×1080、模板 160×32）**：
+
+| 场景 | 耗时 |
+| --- | --- |
+| 窗口内 420×220，`step=1` | **16 ms**，score=1.0000，误差 ≤1px |
+| 窗口内 `step=2` / `step=4` | 3.5 ms / 0.8 ms |
+| 整屏 3840×1080，`step=1` | **1.05 s** |
+| 整屏 `step=4` | 69 ms（**只对齐整数倍位置**，差 1 像素就整块对不上） |
+
+所以：**优先给 `region`**，别默认整屏；`step>1` 只适合「先粗筛有没有」。找不到回空列表，
+不会抛异常。
+
 ## 线程与 COM
 
 UIA 的 COM 对象不能跨套间传。spycore 的约定：
@@ -414,6 +494,45 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 <a id="changelog"></a>
 
 ## 版本
+
+### 0.2.29（2026-12-27）
+
+主题：把老包**根本没有**的两块能力补上——事件订阅、按图找点。这两块不参与「比老包快」，
+它们是「老包做不到」；能对表的部分仍是 0.2.7 起那张常用 API 表，本版所有已对表项耗时不变。
+
+**1. 事件订阅（`spycore.uiapp.events`，新模块）**
+
+专用 STA 线程 + `MsgWaitForMultipleObjects` 消息泵，comtypes 实现四类回调
+（焦点 / Invoke / 属性变化 / 结构变化）。对外 `EventBus.listen()` → `Subscription`
+（`get` / `drain` / `close` / `received` / `dropped` / `errors`），外加 `wait_for()`、
+`EVENT_IDS`（30 项，逐个与 UIAutomationClient 常量对过）、`ALIASES`。
+
+真实数字（`bench/events_probe.py`，数字落 `events_probe.json`）：
+`AddFocusChangedEventHandler` 注册 **363 ms** / 退订 6.3 ms；窗口级 Invoke 2.8 ms、
+结构 1.5 ms、属性 1.7 ms；焦点投递延迟 **12.3 ms**；连发 10 次聚焦**只收到 1 条**
+（UIA 合并事件）；不泵消息只收到注册瞬间那 1 条。
+
+如实写进文档的三条限制：焦点事件是**全局**的（`target` 必须 `None`）；事件会合并，
+**条数不能当次数**；WinForms 走 MSAA 桥**只上报焦点、不来 Invoke 事件**。
+
+测试：`tests/test_events_offline.py` 23 条（离线）+ `tests/test_events_live.py` 6 条（真机）。
+
+**2. 按图找点（`capture.Template` / `find_image` / `find_anywhere`）**
+
+纯 Python 逐像素容差匹配，**零依赖**（不引 Pillow / OpenCV / numpy）。4 个锚点先筛、
+再全块比、最后 NMS 去重叠；`Template` 支持从截图抠、从字节建、BMP 存读往返。
+
+实测：420×220 窗口里找 160×32 模板 **16 ms**、score 1.0000、误差 ≤1px；整屏
+3840×1080 逐像素 **1.05 s**、`step=4` 69 ms（但只对齐整数倍位置）。所以文档明确写
+「优先给 `region`」，不吹整屏。
+
+同时补了 `Shot.crop(rect)`、`find_image(max_candidates=64)`（最坏耗时有上界）。
+
+测试：`tests/test_template_match.py` 17 条（离线）+ `tests/test_template_live.py` 4 条（真机）。
+
+**3. 门禁**
+
+源码树全量 `1442 → 1498 passed / 30 skipped / 325 subtests`；`pyflakes spycore` 干净；发布树独立测试同步补齐。
 
 ### 0.2.28（2026-12-27）
 
