@@ -140,7 +140,7 @@ def find_first(parent, timeout: float = 5.0, interval: float = 0.05, *,
                       what='控件出现' + _describe(kwargs))
 
 
-def window(title: str, timeout: float = 5.0, interval: float = 0.05, *,
+def window(title: str, timeout: float = 5.0, interval: float = 0.2, *,
            clock=time.monotonic, sleep=time.sleep):
     """等某个标题的顶层窗口出现；等到返回 :class:`Element`，等不到抛 :class:`UiaTimeout`。
 
@@ -153,9 +153,15 @@ def window(title: str, timeout: float = 5.0, interval: float = 0.05, *,
     （随桌面窗口数与机器负载起伏，跨运行差 20×）。窗口真会弹的场景，第一次探到就返回，
     代价只有那一次毫秒级命中；窗口根本不会弹的场景，一次 ``timeout=5 / interval=0.05``
     会白跑几十次全桌面枚举。所以要等就按「它大概多久会出来」给 ``timeout``，
-    ``interval`` 给 0.2~0.5 更合适。
+    ``interval`` 默认就是 ``0.2``，别往小里调。
 
-        dlg = wait.window('另存为', 3.0, 0.2)
+    **``timeout`` 只控制「要不要再探一次」，不中断已经发出去的查找**：一次
+    ``FindFirst(Descendants)`` 本身可能跑好几秒（provider 慢、跨进程），预算 0.8 s
+    实测等出 6.0 s 是正常的 —— 那 6 s 花在**单次调用内部**，不是我们多轮询了。
+    要「硬截止」只能在外面套线程/超时，本层不假装能做到。
+
+        dlg = wait.window('另存为', 3.0)        # interval 默认 0.2
+        dlg = wait.window('另存为', 3.0, 0.5)    # 桌面窗口特别多时可以更懒
     """
     from . import quick
     return wait_until(lambda: quick.window(title), timeout, interval,

@@ -511,8 +511,67 @@ def find_all(parent, level: Level) -> list:
     return _raw_fallback(parent, level, None, collect_all=True)
 
 
-def find_one(parent, level: Level):
-    """``foundIndex`` 那一个；拿不到返回 None。
+def level_of(*, control_type=None, name=None, class_name=None,
+             automation_id=None, sub_name=None, regex_name=None,
+             found_index=1, depth=0) -> Level:
+    """把一组**关键字条件**建成 :class:`Level`（:func:`find_one` 的便捷入口用）。
+
+    与 :func:`parse` 同一套校验：控件类型可给整数 id 或名字（``'Button'``）；
+    ``regex_name`` 给字符串时按 ``re.IGNORECASE`` 编译；``found_index`` 从 1 数，
+    负数从末尾数；``depth=1`` 只看直接子级，0 表示不限。
+    """
+    if name is not None and not isinstance(name, str):
+        raise LocatorError('name 必须是字符串')
+    if sub_name is not None and not isinstance(sub_name, str):
+        raise LocatorError('sub_name 必须是字符串')
+    if regex_name is not None:
+        if isinstance(regex_name, str):
+            try:
+                regex_name = re.compile(regex_name, re.IGNORECASE)
+            except re.error as exc:
+                raise LocatorError(f'regex_name 不是合法正则：{exc}') from None
+        elif not hasattr(regex_name, 'search'):
+            raise LocatorError('regex_name 必须是字符串或已编译的正则')
+    if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+        raise LocatorError('depth 必须是非负整数')
+    type_id = None
+    if control_type is not None:
+        type_id = _as_type_id(control_type)
+        # control_type_id() 对未知名字**返回 0** 而不是抛（与老包的 KeyError 不同），
+        # 这里必须自己判一次：不判的话条件会被悄悄丢掉，搜出来的东西跟要求无关。
+        if not type_id:
+            raise LocatorError(f'未知控件类型 {control_type!r}')
+    return Level(
+        control_type=type_id,
+        name=name,
+        class_name=class_name,
+        automation_id=automation_id,
+        sub_name=sub_name,
+        regex_name=regex_name,
+        found_index=_as_index(found_index),
+        depth=depth,
+    )
+
+
+def find_one(parent, level: Level | None = None, **conditions):
+    """``foundIndex`` 那一个；拿不到返回 ``None``。
+
+    ``level`` 不给时可以**直接给关键字条件**建一层（0.2.24 起）。这是老包
+    ``SearchControl(searchFromControl=..., SubName=..., RegexName=..., foundIndex=...)``
+    的对应物::
+
+        locator.find_one(win, name='保存', control_type='Button', found_index=2)
+        locator.find_one(win, sub_name='确定', depth=1)
+        locator.find_one(win, regex_name=r'^确定$', found_index=-1)
+
+    **这不是 provider 原生搜索**，两条代价口径别混：
+
+    * 精确条件（``name`` / ``automation_id`` / ``class_name`` / ``control_type``）
+      + ``found_index=1`` → 一次 ``FindFirst`` 往返，和 ``find_first`` 同价；
+    * 给了 ``sub_name`` / ``regex_name`` 或 ``found_index != 1`` → 必然 ``find_all``
+      整批拉回再本地筛/取第 N 个，代价高一档（命中多时高很多）。
+
+    把它当成「在老包语法上能跑」的迁移入口，别当成性能入口。
 
     只要一个命中时的顺序，全部走「一次往返」：
 
@@ -525,6 +584,10 @@ def find_one(parent, level: Level):
     所以 miss 时按 raw 视图补扫一遍再判红 —— 否则落在非控件壳层下面的目标
     会被误报「没找到」。
     """
+    if level is None:
+        level = level_of(**conditions)
+    elif conditions:
+        raise LocatorError('给了 level 就不要再给条件关键字')
     if level.needs_filter or level.found_index not in (0, 1):
         return _pick(find_all(parent, level), level.found_index)
     if level.depth == 1:

@@ -331,28 +331,62 @@ def top_level() -> list[dict]:
     return out
 
 
-def find_top_window(title: str) -> dict | None:
-    """按顶层窗口名**精确**找一次；找不到返回 None。
+def _window_data(el) -> dict:
+    """``identify()`` + ``hwnd``：窗口找回来之后最常接着要的就是句柄。
+
+    为什么单独加这个键而不改进 ``identify()``：``identify`` 是「纯身份数据」的公共口径
+    （顶层枚举、点位探测都在用），给它塞一个 UIA 之外的字段会让那些调用方多读一次
+    ``NativeWindowHandle``。只有「按标题找窗口」这条路本来就有句柄（快路是句柄反查），
+    慢路也只多一次属性读，所以补在这里。
+    """
+    data = identify(el)
+    try:
+        data['hwnd'] = int(el.native_window_handle)
+    except Exception:                      # noqa: BLE001  读不到就给 0，不抛
+        data['hwnd'] = 0
+    return data
+
+
+def find_top_window(title: str, *, as_element: bool = False):
+    """按顶层窗口名**精确**找一次；找不到返回 ``None``。
 
     与 :func:`window` 同一套两条路（0.2.19 起）：先 Win32 拿句柄
     （``FindWindowW`` + ``ElementFromHandle``，实测 1.3~1.8 ms），句柄拿不到或
     ``name`` 与要求不符，再退回 ``FindFirst(Children)``（本机 27~28 ms）。
     比「把桌面所有窗口枚举一遍」（870 ms，见 :func:`top_level`）低三个数量级。
     找的是精确同名窗口，子串/前缀匹配要自己用 :func:`top_level` 枚举后判断。
+
+    返回形态（0.2.24 起）：
+
+    * 默认 ``dict``：``{type, name, aid, class_name, runtime_id, hwnd}``。
+      ``hwnd`` 是新增键 —— 拿到窗口之后常要「按句柄截图 / 置前 / 交给别人」，
+      没有它就得再调 :func:`window` 找一遍，白多一次 UIA 往返。
+    * ``as_element=True``：直接返回**活元素**，与 :func:`window` 同一个东西。
+      两个入口从此只是「要数据还是要元素」的差别，不用再记两套名字。
+
+    ``as_element=True`` 时**必须**在当前线程的 COM 上下文里调（与其它返回
+    ``Element`` 的入口一致）：这里刻意不自建 ``com_apartment()``，因为临时上下文
+    一关，返回的元素就作废了 —— 那种「拿到手就是废的」比找不到更难查。
     """
     from .runtime import SCOPE_CHILDREN
 
     if title:
         fast = _from_hwnd_by_title(title)
         if fast is not None:
-            return identify(fast)
+            return fast if as_element else _window_data(fast)
+    if as_element:
+        try:
+            return root_element().find_first(scope=SCOPE_CHILDREN, cached=False,
+                                             name=title)
+        except Exception:                  # noqa: BLE001  没有就是没有
+            return None
     try:
         with com_apartment():
             hit = root_element().find_first(scope=SCOPE_CHILDREN, cached=False,
                                             name=title)
             if hit is None:
                 return None
-            return identify(hit)
+            return _window_data(hit)
     except Exception:
         return None
 

@@ -78,7 +78,8 @@ with com_apartment():                      # 建 COM 套间，退出自动还原
 | 判两个元素是不是同一个 | `el.same(other)`（走 `CompareElements`，不比 RuntimeId；`other=None` 直接 `False`；任一方已失效抛 `UiaStale`，不返回 `False`——0.2.15 起异常统一翻译，不再漏裸 `COMError`） |
 | 拿「能点的那一点」 | `el.clickable_point()` → `(x, y)`；provider 说「没有可点位置」时返回 `None`，**不返回 `(0, 0)`**（含 comtypes 把失败摊成裸 `POINT(0,0)` 的那种形状，0.2.15 起也按拿不到处理） |
 | 从坐标/句柄/焦点拿元素 | `quick.element_from_point(x, y)`、`quick.element_from_handle(hwnd)`、`quick.element_from_cursor()`、`quick.focused_element()` —— 返回**活的** `Element`，契约同 `root_element()`：必须在本线程 COM 上下文里用；**句柄/焦点拿不到时返回 `None`**，不抛（判据 `errors.is_element_gone`：`0x80040201` 元素不可用、`0x80070490` 句柄无效、`0x800706BA`/`0x80010108` 目标已退出）；权限（`0x80070005`）与参数错（`0x80070057`）照抛翻译后的 `UiaError`。注意 `0x80040201` 才是 `UiaStale`，`0x80040202` 是 `UiaError`——见 `clickable_point` 那行 |
-| 按标题拿窗口元素 | `quick.window('资源监视器')` → 活 `Element`，没有返回 `None`。一次 `FindFirst(Children)`（作者机 10.6 ms、复核机 27.4 ms；找不到时走满遍历更慢）——别为了拿窗口用 `top_level()` 枚举整个桌面（870 ms）。**失效/找不到回 `None`，权限与参数错照抛** |
+| 按标题拿窗口元素 | `quick.window('资源监视器')` → 活 `Element`，没有返回 `None`。0.2.19 起先走 Win32 句柄快路（`FindWindowW` + `ElementFromHandle`，实测 **1.3~1.8 ms**），句柄查不到才退回 `FindFirst(Children)`（作者机 10.6 ms、复核机 27.4 ms）；别为了拿窗口用 `top_level()` 枚举整个桌面（870 ms）。**失效/找不到回 `None`，权限与参数错照抛** |
+| 只想要窗口数据 | `quick.find_top_window(title)` → `{type,name,aid,class_name,runtime_id,hwnd}`（0.2.24 起带 `hwnd`）；`quick.find_top_window(title, as_element=True)` 直接给活元素，与 `quick.window` 同一个东西 —— 两个入口只是「要数据还是要元素」的差别 |
 | 只要数据不要对象（任意线程） | `quick.peek_at_point(x, y)`、`quick.peek_at_cursor()` —— 自带 `com_apartment()`，返回 `{type,name,aid,class_name,runtime_id}`，失败 `None`、绝不抛 |
 | 元素压成纯数据 | `quick.identify(el)` → 上面那个 dict（`top_level()` / `find_top_window()` 内部也复用它） |
 | 读文本 | `el.text()`（Text 正文 → Value → Name）、`el.document_text()`（只要 Text 正文，没有就抛 `UiaPatternUnsupported`） |
@@ -95,7 +96,7 @@ with com_apartment():                      # 建 COM 套间，退出自动还原
 | `element` | `Element` 本体：属性、children/find、pattern、text、prime_subtree |
 | `quick` | COM 套间、桌面根、顶层窗口名册、`window(title)`（按标题拿活元素）、`warmup()` |
 | `actions` | 动作分派（`apply`/`can_apply`）+ 现成动作常量 + `SetValue/Select/Toggle/Expand` 成品函数 |
-| `locator` | 定位计划：`parse([('WindowControl', {'Name': 'x'}), ('Edit', {'searchDepth': 99})])` → `find_one/find_all/walk/diagnose`，参数名用老包风格驼峰（`Name`/`SubName`/`RegexName`/`foundIndex`/`Depth`/`searchDepth`）。`searchDepth=N` 是**半径**（1..N 层，先序），`0`/省略/`>=UNBOUNDED` 视为不限；**`find_one` 按 `foundIndex` 取第 N 个（收够即停），`find_all` 收深度窗口内全部（`foundIndex` 不参与早停）**，这条分工 0.2.16 才补齐（以前限深 `find_all` 只回 1 条） |
+| `locator` | 定位计划：`parse([('WindowControl', {'Name': 'x'}), ('Edit', {'searchDepth': 99})])` → `find_one/find_all/walk/diagnose`，参数名用老包风格驼峰（`Name`/`SubName`/`RegexName`/`foundIndex`/`Depth`/`searchDepth`）。`find_one(parent, name='BTN', sub_name=..., regex_name=..., found_index=2, depth=1)` 也可以不写计划直接给条件（0.2.24，老包 `SearchControl` 的对应物；`sub_name`/`regex_name`/`found_index!=1` 都是本地过滤，不是 provider 原生下推）。`searchDepth=N` 是**半径**（1..N 层，先序），`0`/省略/`>=UNBOUNDED` 视为不限；**`find_one` 按 `foundIndex` 取第 N 个（收够即停），`find_all` 收深度窗口内全部（`foundIndex` 不参与早停）**，这条分工 0.2.16 才补齐（以前限深 `find_all` 只回 1 条） |
 | `wait` | `wait_until / wait_exists / wait_gone`，等不到抛 `UiaTimeout` |
 | `window` | 窗口级动作：`foreground / show / minimize / maximize / rect / title / close / hwnd_of` |
 | `input` | 坐标与按键注入：`click / click_center / move_to / send_text / send_keys / send_vk`，`normalize(x, y)` 做 DPI 归一 |
@@ -410,6 +411,72 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+### 0.2.24（2026-12-27）
+
+来源：第三方第五份独立复核（0.2.22，阻断 0 / 严重 0 / 建议 5）。这一版把五条建议全部落地，
+其中两条改了对外行为，其余是口径修正。
+
+**1. `wait.window` 默认 `interval` 0.05 → 0.2**
+
+复核实测：预算 1.2 s，实际等了 1.598 s / 轮询 2 次。根因不是「轮询太密」，而是**单次
+`FindFirst(Descendants)` 本身就要 1.2~1.6 s**（桌面窗口多时全桌面枚举）。所以：
+
+- 默认间隔改 0.2 —— 窗口真会弹时第一次就命中，代价不变；不会弹时少白跑几十次全桌面枚举。
+- docstring 写清一件事：**`timeout` 只控制「要不要再探一次」，不中断已经发出去的查找**。
+  预算 0.8 s 实测等出 6.0 s 是正常的（那 6 s 花在单次 COM 调用内部）。本层不假装能硬截止。
+
+**2. 窗口入口统一：`find_top_window` 补 `hwnd` + `as_element`**
+
+```python
+data = quick.find_top_window('资源监视器')          # {type,name,aid,class_name,runtime_id,hwnd}
+el   = quick.find_top_window('资源监视器', as_element=True)   # 与 quick.window 同一个元素
+```
+
+- `hwnd` 是新增键：拿到窗口常要按句柄截图/置前/传给别人，没有它得再找一遍（多一次 UIA 往返）。
+- `as_element=True` 与 `quick.window` 完全同一条实现，两个入口不再分叉：**要数据用前者默认，
+  要活元素用后者**。`as_element=True` 必须在调用方线程的 COM 上下文里调（本函数刻意不自建
+  临时套间——那样返回的元素一出 `with` 就废）。
+- `identify()` 本身**没**加 `hwnd`：它是公共「纯身份数据」口径，不替所有调用方多读一次
+  `NativeWindowHandle`。
+
+**3. `locator.find_one` 支持直接给条件（老包 `SearchControl` 的对应物）**
+
+```python
+from spycore.uiapp import locator
+
+locator.find_one(win, name='保存', found_index=2)
+locator.find_one(win, sub_name='确定', depth=1)
+locator.find_one(win, regex_name=r'^确定$', found_index=-1)
+```
+
+按复核建议，`SubName` / `RegexName` / `foundIndex` **没有**并进 `find_first` —— 它们下推不了，
+并进去会毁掉「`find_first` = 一次 `FindFirst`」这条被 0.2.18 校准过的性能口径。做法是独立入口，
+内部复用 `locator` 已有的 `Level` / `matches` / `_pick` 语义：
+
+| 条件 | 代价 |
+|---|---|
+| 精确条件 + `found_index=1` | 一次 `FindFirst` 往返，与 `find_first` 同价 |
+| 给 `sub_name` / `regex_name` / `found_index!=1` | 必然整批拉回（`find_all`）再本地筛，代价高一档 |
+
+顺带修一个静默坑：`control_type_id()` 对未知类型名**返回 0 而不是抛**，老包是 `KeyError`。
+现在 `locator.level_of(control_type='NoSuchType')` 明确抛 `LocatorError` —— 否则条件被悄悄丢掉，
+搜出来的东西跟要求无关。
+
+**4. 三处口径修正（复核建议-②③④）**
+
+- README 主表「按标题拿窗口」还停在 0.2.19 之前的 `FindFirst(Children)` 口径（10.6 ms），
+  已改成「先走 Win32 句柄快路 1.3~1.8 ms」。
+- 导航反例标明 **provider 相关性**：我们机上 WinForms 是「`last_child` 慢 3×」，复核机上自建
+  Win32 HWND Proxy 靶窗正好相反（`last_child` 161.6 ms vs `children()[-1]` 2533.6 ms，快 15.7×）。
+  所以「要末子用 `children()[-1]`」是 WinForms 场景建议，不是普遍规律 —— 该按目标程序的
+  provider 各测一次再定。
+- `is_data_valid_for_form` 补口径：**只有读不到（NULL）才回 `True`**，provider 明确返回 `False`
+  照报 `False`；普通 Button 回 `False` 只说明「它不是表单字段」，不是校验失败。
+- 对外引述的功能提交是 `21ca2ace`（0.2.22），不是之后那个只动 bench 与发布脚本的 `a6cbe85`。
+
+门禁：`1369 → 1402 passed`、`29 skipped`、`323 subtests`（新增 33 条：24 条单测 + 9 条真机），
+`pyflakes spycore` 干净；发布树独立跑全绿。
+
 ### 0.2.23（2026-12-26）
 
 老包只有「点一下、敲键盘」：鼠标中键、滚轮、拖放、取色、截图都没有，用的人自己
@@ -493,8 +560,13 @@ dlg  = wait.window('另存为', 3.0)                            # 等新窗口�
 
 也就是说：**兄弟导航快 24×，末子导航反而慢 3×** —— WinForms 的 provider 在
 `GetLastChildElement` 内部正是把子级枚举了一遍，还多付一次代理映射。`last_child()` 留着是为了
-语义完整（要不回整批时也能取到最后一项），**不是**为了快；只要末子请仍用 `children()[-1]`。
-这条写进 docstring 了，免得后来人当优化用。
+语义完整（要不回整批时也能取到最后一项），**不是**为了快；WinForms 上要末子请仍用 `children()[-1]`。
+
+> **这是 provider 相关结论，不是普遍规律**（第三方复核 0.2.22 实测反例）：自建 Win32
+> HWND Proxy 靶窗上方向正好相反 —— `last_child()` 161.6 ms、`children()[-1]` 2533.6 ms
+> （`last_child` 快 15.7×）。同一份代码，WinForms 走「枚举整批 + 代理映射」，HWND Proxy
+> 走逐个子级封送，贵的那个就换了人。所以：**末子/兄弟导航该不该用，按目标程序的 provider
+> 试一次再定**，别照抄别人的倍数。docstring 里写的是 WinForms 场景。
 
 **3. 11 个常用但此前没暴露的属性**
 
@@ -505,8 +577,10 @@ dlg  = wait.window('另存为', 3.0)                            # 等新窗口�
 - **不进那 16 项缓存请求**：那 16 项是缓存请求、基准、测试的共同前提，改要评审；而且实测多加一项
   缓存属性会按节点数线性变贵（`localized_control_type` 在 5400 节点上单项 +1295 ms）。
   这 11 项按需现取，本机实测**单项 0.10~0.15 ms**（`provider_description` 最贵 0.154 ms）。
-- 读不到（NULL 指针）返回**安全空值**而不是抛：布尔按各自语义给默认（`is_data_valid_for_form`
-  读不到按 `True`，不冤判表单非法），文本给 `''`，枚举给 `0`。
+- 读不到（NULL 指针）返回**安全空值**而不是抛：布尔按各自语义给默认，文本给 `''`，枚举给 `0`。
+- **`is_data_valid_for_form` 的口径要读清**：只有「**读不到**」（NULL 指针）才回 `True`（不冤判
+  表单非法）；provider **明确返回 `False`** 时照报 `False`。普通 Button 这类非表单控件本来就会
+  回 `False`，调用方别把它当「表单校验失败」——那只是「它不是表单字段」。
 - `is_password` 单独强调：**自动化第一步就该问它**，否则读出来的值会被原样写进日志/报告。
 
 门禁：`pytest tests` **1340 passed / 29 skipped / 323 subtests passed**（比 0.2.21 的 1309 多 31 条：

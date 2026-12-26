@@ -111,3 +111,10 @@ with quick.com_apartment():          # 起一个 STA 线程并持有 runtime
   某些程序返回全黑，本层**不**替你还原窗口（会改桌面状态）。
 - `capture.bmp_bytes(shot)` / `capture.save_bmp(shot, path)`：24 位 BMP 存盘，
   **不引入 Pillow**。要 PNG 在外面自己转 —— 本包不把图像库变成依赖。
+- `locator.find_one(parent, name='保存', sub_name=..., regex_name=..., found_index=2, depth=1)`：
+  老包 `SearchControl(searchFromControl=..., SubName=..., RegexName=..., foundIndex=...)` 的对应物。
+  **精确条件 + `found_index=1` 才是一次往返**；`sub_name` / `regex_name` / `found_index!=1` 都
+  必须整批拉回再本地筛 —— 迁移能跑，但别拿它当性能入口（0.2.24）。
+- `quick.find_top_window(title)` 的 dict 多一个 `hwnd` 键；`quick.find_top_window(title,
+  as_element=True)` 直接给活元素，与 `quick.window` 等价。`FindWindow`/`FindWindowEx` 那种
+  「先拿句柄再到处传」的写法，到这里就是「拿 hwnd 键 / 拿元素」二选一（0.2.24）。
