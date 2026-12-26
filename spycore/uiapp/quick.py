@@ -18,6 +18,7 @@ import threading
 import comtypes
 
 from .element import Element, _alive
+from .errors import UiaStale
 from .runtime import drop_thread_runtime, thread_runtime
 
 # 本线程套间嵌套层数。``com_apartment()`` 可嵌套，但**只有最外层退出**才放掉本
@@ -82,8 +83,17 @@ def warmup() -> bool:
         return False
 
 
-def root_children() -> list[Element]:
+def root_children(*, cached: bool = False) -> list[Element]:
     """桌面直接子级，通常就是顶层窗口。调用方自己管 COM 上下文。
+
+    ``cached=True``（0.2.30）：走 ``FindAllBuildCache``，一次调用把每个窗口的
+    16 项属性一起带回来，随后的 ``name`` / ``rect`` / ``automation_id`` 读的是
+    元素自带缓存，不再逐项跨进程。**本机量到的数字不稳定**（同一份脚本连跑，
+    默认路 110~524 ms、缓存路 122~231 ms，机器上同时有别的东西在跑），所以这里
+    不写「快几倍」，只给可复跑的口径：``bench/root_roster_ab.py``，两栈各自独立
+    进程、机器空载时跑才有意义。口径本身有测试守着（``test_roster_cached_live.py``：
+    窗口数与顺序必须与默认路完全一致）。
+    只要「列窗口 + 读几个属性」就传 True；只数个数、只要句柄就保持默认。
 
     **保持控件视图**，这一次不是「和树口径不一致」的疏漏：这份名册的对齐目标
     是执行端 ``Desktop(backend='uia').windows()``（pywinauto 用控件视图枚举），
@@ -93,8 +103,19 @@ def root_children() -> list[Element]:
 
     实测（2026-12-24，44 个顶层窗口）：控件视图 = raw 视图 = pywinauto，三份
     连顺序都一致 —— 当前无差异，但口径要按对齐目标选，不能按「看起来统一」选。
+
+    **桌面根会整体失效**：窗口正在创建/销毁的那一瞬，``FindAllBuildCache`` 回
+    ``UiaStale``（0x80040201，真机冒烟踩到过）。这不是调用方的错，所以这里清掉
+    进程内缓存的桌面根、重取一次再试一次；**仍然失败就往外抛**，不静默降级成
+    实时路 —— 否则你以为走了缓存，其实每次都逐项跨进程。
     """
-    return root_element().children(cached=False)
+    try:
+        return root_element().children(cached=cached)
+    except UiaStale:
+        if not cached:
+            raise
+        getattr(thread_runtime(), '__dict__', {}).pop('_root_element', None)
+        return root_element().children(cached=True)
 
 
 def identify(el: Element) -> dict:

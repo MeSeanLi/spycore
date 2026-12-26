@@ -465,7 +465,7 @@ class EventBus:
     ...         event = sub.get(timeout=3)
     """
 
-    def __init__(self, name: str = 'spycore-events', *, ready_timeout: float = 10.0) -> None:
+    def __init__(self, name: str = 'spycore-events', *, ready_timeout: float = 30.0) -> None:
         self._name = name
         self._ready = threading.Event()
         self._stopping = threading.Event()
@@ -530,7 +530,7 @@ class EventBus:
             except BaseException as exc:           # noqa: BLE001 - 原样转交调用方
                 future.set_exception(exc)
 
-    def _submit(self, fn, timeout: float = 10.0):
+    def _submit(self, fn, timeout: float = 30.0):
         from concurrent.futures import Future
         future: Future = Future()
         self._ops.put((fn, future))
@@ -549,7 +549,7 @@ class EventBus:
         return self._error
 
     def listen(self, event='FocusChanged', target=None, *, scope=None, callback=None,
-               properties=None, maxsize: int = 0, timeout: float = 10.0) -> Subscription:
+               properties=None, maxsize: int = 0, timeout: float = 30.0) -> Subscription:
         """订阅一个事件，返回 :class:`Subscription`。
 
         ``event`` 名字（``'FocusChanged'`` / ``'Invoke'`` / …）、别名或整数 id。
@@ -557,6 +557,11 @@ class EventBus:
         （``scope`` 默认: 定位到具体控件时 ``'element'``，只给窗口时 ``'subtree'``）。
         ``properties`` 只在属性事件上用（``'AutomationPropertyChanged'``），元素名
         或整数 id 的序列；给 ``None`` 表示「所有属性」，实测会明显更吵。
+
+        ``timeout`` 是**注册**等待上限（在事件线程上建 handler），不是等事件的
+        时长。默认 30 s：正常注册 6~12 ms，但进程里第一次注册要现场生成 comtypes
+        类型库、机器被别的重活抢满时会到秒级（真机冒烟见过 >10 s），原来 10 s
+        的默认值会把这种冷启动误报成「事件线程挂了」。
         """
         if not self.alive:
             raise UiaError('事件线程已退出，不能再订阅', op='events')

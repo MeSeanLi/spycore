@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.29`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.30`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -27,10 +27,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.29/spycore-0.2.29-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.30/spycore-0.2.30-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.29-py3-none-any.whl
+pip install spycore-0.2.30-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -494,6 +494,63 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 <a id="changelog"></a>
 
 ## 版本
+
+### 0.2.30（2026-12-27）
+
+主题：**批量读属性不要再逐项跨进程**。这是 RPA 里最常见的形状——「把这一层控件都列出来，
+看每个是什么」——老包只能 1 + N + 7N 次调用，spycore 现在能压到 1 次。
+
+**1. `children(cached=True)` / `find_all(cached=True)` 的用法写清楚了**
+
+`FindAllBuildCache` 一次调用就把每个子级的 16 项属性一起带回来，之后 `name` / `rect` /
+`automation_id` 读的是元素自带缓存，**零跨进程**。以前这个能力在，但文档只说「小规模纯亏」，
+没人知道什么时候该用。
+
+同机、同进程、**交错各 10 轮取中位数**（`bench/batch_props_ab.py`）：
+
+| 场景 | 逐项实时 | 一次带回 | 比值 |
+| --- | --- | --- | --- |
+| 21 个子级 × 7 属性（bulk 靶窗） | 236~283 ms | 186~238 ms | **0.79~0.84×** |
+| 5 个子级 × 7 属性（action 靶窗） | 77~82 ms | 74~78 ms | 0.96× |
+
+子级越多、读的属性越多，收益越大；只有一两个子级时基本持平（缓存请求本身也要算一次）。
+
+**2. `quick.root_children(cached=True)`（新增参数）**
+
+桌面名册也能一次带回属性。**本机数字不稳定**（同一脚本连跑，默认路 110~524 ms、缓存路
+122~231 ms，机器上同时有别的东西在跑），所以文档里不写「快几倍」，只给复跑脚本
+`bench/root_roster_ab.py`；能保证的是口径：`test_roster_cached_live.py` 守着「窗口数、
+顺序、name/automation_id 必须与默认路完全一致」。
+
+**3. 一条实测的反例（写下来免得以后又吹）**
+
+`find_first(cached=True)` 顺手读 7 个属性，一开始顺序测量显示 0.85×（快 15%），改成
+**交错测量**后变成 0.92~1.19×——顺序测量把冷启动算到了先跑的那条路上。也就是说：
+**单个元素 + 少量属性，缓存路没有稳定优势**（`FindFirstBuildCache` 的额外成本 ≈ 那几次
+属性读），别为了「感觉快」给单点查找加 `cached=True`。
+
+**4. 桌面根会整体失效：重取一次，不静默降级**
+
+干净 venv 冒烟真机踩到：窗口正在创建/销毁的那一瞬，`root_children(cached=True)`
+抛 `UiaStale`（0x80040201）。库里的处理是——清掉进程内缓存的桌面根、**重取一次
+再试一次**；仍然失败就往外抛。**不做静默降级成实时路**，否则你以为走了缓存，
+其实每次都在逐项跨进程。`test_root_children_retry.py` 四条离线用例钉住这个语义
+（重试一次 / 第二次仍失效则抛 / 实时路不重试 / `cached=False` 原样透传）。
+
+**5. 事件注册冷启动：默认上限 10 s → 30 s**
+
+真机在干净 venv 里反复冒烟发现：同一进程里**第一次** `bus.listen(...)` 要现场
+生成 comtypes 类型库，机器被别的重活抢满时会跑到 10 s 以上，被 10 s 默认值误报成
+「事件线程挂了」（`TimeoutError`），而同进程第二次只要 6~12 ms。
+`EventBus(ready_timeout=30)` / `listen(timeout=30)` / `_submit(timeout=30)` 都改成
+30 s，docstring 里写明「这是注册等待，不是等事件」；仍然超时就照原来的方式抛，
+不吞。
+
+**6. 门禁**
+
+源码树收集用例 1528 → **1535**（新增 3 条名册 + 4 条失效重试用例）；通过数随现场可观测性浮动（实测两轮
+1474~1484 passed / 57~30 skipped，差值全是需要真实窗口可见的 live 用例按条件跳过），
+`326 subtests` 全过；`pyflakes spycore` 干净；发布树同步跑通。
 
 ### 0.2.29（2026-12-27）
 

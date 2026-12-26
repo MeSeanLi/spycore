@@ -19,6 +19,7 @@ $tests = @(
     'test_physical_coords.py', 'test_semantics_028.py', 'test_deadline_028.py',
     'test_events_offline.py', 'test_events_live.py',
     'test_template_match.py', 'test_template_live.py',
+    'test_roster_cached_live.py', 'test_root_children_retry.py',
     '__init__.py'
 )
 
@@ -46,6 +47,10 @@ Copy-Item "$src\bench\scenarios.py" "$dst\bench\scenarios.py" -Force
 Copy-Item "$src\bench\events_probe.py" "$dst\bench\events_probe.py" -Force
 Copy-Item "$src\bench\template_probe.py" "$dst\bench\template_probe.py" -Force
 Copy-Item "$src\bench\bulk_target.ps1" "$dst\bench\bulk_target.ps1" -Force
+Copy-Item "$src\bench\find_cached_ab.py" "$dst\bench\find_cached_ab.py" -Force
+Copy-Item "$src\bench\root_roster_ab.py" "$dst\bench\root_roster_ab.py" -Force
+Copy-Item "$src\bench\batch_props_ab.py" "$dst\bench\batch_props_ab.py" -Force
+Copy-Item "$src\bench\children_ab.py" "$dst\bench\children_ab.py" -Force
 
 Get-ChildItem "$dst\tests\*.py" -ErrorAction SilentlyContinue | Remove-Item -Force
 foreach ($t in $tests) {
