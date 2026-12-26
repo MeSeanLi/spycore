@@ -399,6 +399,59 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+### 0.2.19（2026-12-26）
+
+两处**运行时**改动，都针对「每个脚本都要付一次」的固定成本。
+
+- **导入瘦身**：`__version__` 改成 PEP 562 懒加载，不再在模块顶层
+  `from importlib.metadata import version`。原口径实测 `import spycore.uiapp.quick`
+  总计 **806.7 ms**，其中 `importlib.metadata` 占 **360.9 ms**、其 `_adapters` 占
+  107.9 ms —— 只为读一个版本号字符串，却要拉起 `email` / `zipfile` / `csv` 一串。
+  改后 `import spycore.uiapp.quick` 不再把 `importlib.metadata` 装进 `sys.modules`，
+  与老包 `uiautomation` 交替采样 10 轮：**中位 1.07×、最小 0.97×**（改前同口径
+  曾测到 1.46× 慢）。取 `spycore.__version__` 时才付那 360 ms，且只付一次。
+- **窗口定位快路**：`quick.window()` / `quick.find_top_window()` 先问 Win32
+  `FindWindowW(None, title)` 拿句柄，再 `ElementFromHandle` 一次；句柄拿不到、
+  或拿到元素的 `name` 与要求不等，才退回 `FindFirst(Children)`。本机实测
+  **27.4 → 1.27 ms**（`quick.window`，「资源监视器」）、**46.9 → 1.96 ms**
+  （`find_top_window`）。`name` 必须核对——Win32 标题与 UIA `Name` 不是同一份数据，
+  不核对就会把「标题像但名字不同」的窗口当命中返回。
+
+### 0.2.19 起：场景级对表（`bench/scenarios.py`）
+
+`api_ab_sameproc.py` 量的是**单次 API**，结论是常用读取类持平。但真实脚本是串起来的：
+拿窗口 → 读一批属性 → 按名字找控件 → 点它 → 填值。串起来是不是也持平，得按场景量。
+新增 `bench/scenarios.py`（同进程交替采样）与 `bench/bulk_target.ps1`（426 个控件的
+批量靶），判级写死：**≤0.95 我们快 / ≥1.05 我们慢 / 中间持平**，不许拿噪声当卖点。
+
+| 场景 | 做的事 | new/old | 判级 |
+|---|---|---|---|
+| `probe_window` | 按标题拿窗口 + 读 name/class/rect | **0.08×~0.37×** | 我们快 |
+| `read_kids` | 读全部直接子级 name | 0.97×~1.11× | 持平 |
+| `find_name` | 按名字找按钮（两边都逼真搜） | 0.88×~1.13× | 持平 |
+| `click_invoke` | 找按钮 + Invoke 点击（老包 `waitTime=0`） | 0.93×~0.94× | 我们快 |
+| `click_physical` | 找按钮 + 物理点击 | **0.19×~0.22×** | 我们快 |
+| `set_edit` | 找输入框 + `SetValue` | **0.03×** | 我们快 |
+| `bulk_live` | 426 元素整窗取 name/type/rect | 1.00× | 持平 |
+| `bulk_cached` | 同上走缓存档 | 1.02× | 持平 |
+
+三条结论，一条比一条不客气：
+
+1. **动作层与窗口定位是真领先**：物理点击 4~5×、`SetValue` 30×（老包 `SetValue`
+   默认 `waitTime=0.5`）、拿窗口 3~12×。这些是设计差（我们不夹睡眠、不进桌面搜索），
+   不是封装薄。
+2. **读取类就是持平**，单次调用贴着 provider 地板，别再指望这里出数字。
+3. **缓存档在 WinForms 上没用**：`descendants(cached=True)` 1759 ms vs 逐读 1657 ms
+   —— 该项 provider 并不因 `FindAllBuildCache` 少算属性。「一次 FindAll 带 16 属性
+   就一定更快」是错的，别再当卖点，只在实测赢的 provider 上用它。
+
+> 口径说明：这一批数字在与第三方复核**并行**（CPU 82~100%）的机器上采，比值为交替
+> 采样（双方同受干扰），绝对值只能当上界看。空载复测列为 0.2.20 第一件事。
+
+门禁：`pytest tests` **1278 passed / 29 skipped / 323 subtests**（新增 14 条：
+`tests/test_import_cost.py` 6 条钉「导入不拉 importlib.metadata」，`tests/test_window_fastpath.py`
+8 条钉窗口快路与三条退回条件）、`pyflakes spycore` 干净。
+
 ### 0.2.18（2026-12-26）
 
 只动文档与基准件，运行时零改动。

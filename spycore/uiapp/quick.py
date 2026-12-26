@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import threading
 
 import comtypes
@@ -231,9 +232,18 @@ def window(title: str, *, cached: bool = False) -> Element | None:
     和 :func:`find_top_window` 的分工：那个返回 ``dict``（``identify`` 的五个字段），
     适合「判在不在 / 打日志」；要从这个窗口往下搜控件，需要的是**活元素**，用这个。
 
-    只发一次 ``FindFirst(Children)``（作者机空载 9.7 ms；别的机器 27~28 ms 属正常，
-    耗时随桌面窗口数与 provider 封送开销走）。别用 :func:`top_level`
-    枚举整个桌面来找窗口——那一步实测 870 ms，慢 90 倍。
+    两条路，按代价从低到高选（0.2.19 起）：
+
+    1. **Win32 先问句柄**：``FindWindowW(None, title)`` 只比一遍顶层窗口标题，
+       拿到句柄再 ``ElementFromHandle`` 一次。实测 **1.6 ms**。
+    2. 句柄查不到、或拿到元素的 ``name`` 与要求不等（个别宿主窗口标题与 UIA
+       ``Name`` 不一致），退回 ``FindFirst(Children)``：一次跨进程搜索，本机
+       实测 27~28 ms、作者机 9.7 ms，耗时随桌面窗口数与 provider 封送开销走。
+
+    这样「拿窗口」这件每个脚本第一步都要做的事，从 27 ms 降到 2 ms 以内；
+    而口径不变——返回的仍是**精确同名**的顶层窗口元素。
+
+    别用 :func:`top_level` 枚举整个桌面来找窗口——那一步实测 870 ms。
 
     精确同名匹配；子串/前缀要自己枚举判断。需在当前线程 COM 上下文里用
     （与其它返回 ``Element`` 的入口一致）。
@@ -246,6 +256,10 @@ def window(title: str, *, cached: bool = False) -> Element | None:
     from .errors import UiaStale, classify, is_element_gone, is_null_pointer
     from .runtime import SCOPE_CHILDREN
 
+    if not cached and title:
+        fast = _from_hwnd_by_title(title)
+        if fast is not None:
+            return fast
     try:
         return root_element().find_first(scope=SCOPE_CHILDREN, cached=cached,
                                          name=title)
@@ -253,6 +267,46 @@ def window(title: str, *, cached: bool = False) -> Element | None:
         if isinstance(exc, UiaStale) or is_element_gone(exc) or is_null_pointer(exc):
             return None
         raise classify(exc, op='quick.window') from exc
+
+
+def _hwnd_by_title(title: str) -> int:
+    """Win32 精确标题查顶层窗口句柄；没有返回 0。
+
+    比 ``FindFirst(Children)`` 便宜两个数量级：它只比标题，不进 UIA、不跨进程
+    封送（实测 0.03~0.1 ms）。只在**标题非空**时用——空标题会匹配到第一个
+    无名窗口，那是假命中。
+    """
+    if not title:
+        return 0
+    try:
+        return int(ctypes.windll.user32.FindWindowW(None, title))
+    except Exception:                         # noqa: BLE001  查不到就当没有
+        return 0
+
+
+def _from_hwnd_by_title(title: str) -> Element | None:
+    """Win32 句柄快路：句柄 → 元素，并**核对 name 与要求相等**。
+
+    为什么要核对：Win32 的窗口标题与 UIA 的 ``Name`` 绝大多数时候相同，但不是
+    同一份数据（个别宿主窗口的标题被改写、或被 UIA 换成显示名）。不核对就会
+    把「标题像但 UIA 名字不同」的窗口当命中返回，调用方后续按名字复核必然对不上。
+    """
+    hwnd = _hwnd_by_title(title)
+    if not hwnd:
+        return None
+    try:
+        el = element_from_handle(hwnd)
+    except Exception:                         # noqa: BLE001  快路失败就退回慢路
+        return None
+    if el is None:
+        return None
+    try:
+        if el.name == title:
+            return el
+    except Exception:                         # noqa: BLE001  读不到名字就退回慢路
+        return None
+    return None
+
 
 
 def top_level() -> list[dict]:
@@ -280,12 +334,18 @@ def top_level() -> list[dict]:
 def find_top_window(title: str) -> dict | None:
     """按顶层窗口名**精确**找一次；找不到返回 None。
 
-    只发一次 ``FindFirst(Children)``（本机实测 9.7 ms）：拿这一个问题和
-    「把桌面所有窗口枚举一遍」（870 ms，见 :func:`top_level`）比，差 90 倍。
+    与 :func:`window` 同一套两条路（0.2.19 起）：先 Win32 拿句柄
+    （``FindWindowW`` + ``ElementFromHandle``，实测 1.3~1.8 ms），句柄拿不到或
+    ``name`` 与要求不符，再退回 ``FindFirst(Children)``（本机 27~28 ms）。
+    比「把桌面所有窗口枚举一遍」（870 ms，见 :func:`top_level`）低三个数量级。
     找的是精确同名窗口，子串/前缀匹配要自己用 :func:`top_level` 枚举后判断。
     """
     from .runtime import SCOPE_CHILDREN
 
+    if title:
+        fast = _from_hwnd_by_title(title)
+        if fast is not None:
+            return identify(fast)
     try:
         with com_apartment():
             hit = root_element().find_first(scope=SCOPE_CHILDREN, cached=False,
