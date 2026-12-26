@@ -17,7 +17,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.7`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.8`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -25,10 +25,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.7/spycore-0.2.7-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.8/spycore-0.2.8-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.7-py3-none-any.whl
+pip install spycore-0.2.8-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -218,6 +218,9 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+- `0.2.8`：`find_all` 把「provider 回了 NULL 元素数组」和「真的没命中」分开——资源监视器 `FindAll(Descendants, true_condition)` **首次会回一个 ptr=0 的数组指针**，紧接着同一条件再调一次能回 10556 个元素；旧代码把它当空列表返回，结果是「明明有命中却报 0 条」的假绿。现在：NULL 数组带 20/40 ms 短退避**重试到第 3 次**（资源监视器实测会连 NULL 两次），仍是 NULL 才抛 `UiaError`（消息写明是 NULL 不是空结果）。配套新增 `bench/live_cache_check.py`：真机逐条验「活值不会被缓存」（展开状态改后仍读新值 / `SetValue` 后 `text()` 读新值 / `clear_patterns()` 后仍可读 / 不支持的 Pattern 连两次都给 None），末行 `ALL PASS` 才算过；脚本自身也修了两处坑（`ExpandCollapseState=3` 是 LeafNode 不能 `Collapse`、还原状态的分支写反）。
+  另外修掉第三方独立复核（WorkBuddy，2026-12-26，对 0.2.7 轮子另建干净 venv 全独立跑）提的唯一一条建议：`com_apartment()` 嵌套时**内层退出就** `drop_thread_runtime()`，于是 `with com_apartment(): root_element(); find_top_window(...); root_element()` 两次根不是同一个对象，根缓存被打断。改成按线程计数、只在最外层退出时 drop。该报告对 0.2.7 的分级是 阻断 0 / 严重 0 / 建议 1（缓存不缓存死活值、不误杀 Pattern、根不串线程、状态读约 0.39×、整树 ms/节点 0.56×、单属性实时读 1.01×~1.12× 贴地板）。
+  门禁 1169 passed / 29 skipped / 323 subtests，公开 API 巡游 FAIL 0，`bench/live_cache_check.py` ALL PASS。
 - `0.2.7`：按「常用 API 逐个对表」(`bench/api_ab.py`，17 个场景，两栈独立进程 × 3 轮中位) 逐项优化，赢的地方全部落在「少跑一趟 COM」：① `quick.root_element()` 按 Runtime 缓存桌面根，0.066 ms → **0.0003 ms**；② `Element.pattern()` 缓存 `(PatternId, typed, interface)` → Pattern 对象，并且**「不支持」也缓存**（记事本 Edit 对 TextPattern 每次必败，不该每次都去撞），`GetCurrentPattern` 0.137 ms → **0.0004 ms**；存量用法若遇到控件换能力，调新增的 `Element.clear_patterns()` 作废。③ 由此「状态读」从 2 趟往返降为 1 趟：展开状态 0.251→0.097 ms、滚动位置 0.413→0.208 ms、勾选状态 0.630→0.262 ms（老包对应值）；`text()` 0.342→0.264 ms。④ README 补 17 行逐 API 对表与「我们赢在哪、哪里注定追不上（单属性实时读是 provider 地板）」的结论。门禁 1165 passed / 29 skipped / 323 subtests，公开 API 巡游 FAIL 0。
 - `0.2.6`：仓库收进 `bench/api_tour.py`（公开 API 巡游，93 个符号真机跑一遍，当前 FAIL 0），改完代码先跑它再发版；README 补该脚本用法。
 - `0.2.5`：`pattern()` 把「值为 NULL 的指针对象」也当成「不支持该模式」（记事本 `Edit` 对 TextPattern 就是回 NULL 指针，原先漏出去后 `text()` 抛 `AttributeError: POINTER(IUnknown) has no attribute DocumentRange`）；`text()` 的 Value 分支改用 comtypes 真正的 getter `CurrentValue`（原先读 `pattern.Value` 100% 抛 `UiaError [text] value`）；`actions` 公开 `INVOKE/CLICK/EXPAND/SET_VALUE` 等现成动作常量与 `action()` 工厂，外部用户不再需要自己造动作类；README 补「模块一览」。

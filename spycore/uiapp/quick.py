@@ -12,21 +12,37 @@
 from __future__ import annotations
 
 import contextlib
+import threading
 
 import comtypes
 
 from .element import Element
 from .runtime import drop_thread_runtime, thread_runtime
 
+# 本线程套间嵌套层数。``com_apartment()`` 可嵌套，但**只有最外层退出**才放掉本
+# 线程 Runtime —— 内层（``find_top_window`` / ``root_children`` / ``top_level``
+# 内部各自套的那一层）退出就把 Runtime 丢掉，会把调用方辛苦建立的根缓存、以及
+# 已持有的 Element 所属的会话状态一起清掉（第三方复核 2026-12-26 报的「建议」）。
+_DEPTH = threading.local()
+
 
 @contextlib.contextmanager
 def com_apartment():
-    """在当前线程建 COM 套间，退出时还原。可嵌套（``CoInitialize`` 计数）。"""
+    """在当前线程建 COM 套间，退出时还原。可嵌套（``CoInitialize`` 计数）。
+
+    嵌套时只有最外层退出才 ``drop_thread_runtime()``，所以
+    ``with com_apartment(): root_element(); find_top_window(...); root_element()``
+    里的两次 ``root_element()`` 仍然是同一个对象。
+    """
+    depth = getattr(_DEPTH, 'n', 0)
     comtypes.CoInitialize()
+    _DEPTH.n = depth + 1
     try:
         yield
     finally:
-        drop_thread_runtime()
+        _DEPTH.n = depth
+        if depth == 0:
+            drop_thread_runtime()
         comtypes.CoUninitialize()
 
 

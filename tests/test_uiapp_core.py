@@ -706,3 +706,104 @@ def test_root_element_is_cached_per_runtime(monkeypatch):
     b = quick.root_element()
     assert a is b
     assert len(calls) == 1
+
+
+def _bare_el(raw):
+    import threading
+    import types
+
+    from spycore.uiapp.element import Element
+
+    el = Element.__new__(Element)
+    el._runtime = types.SimpleNamespace(module=None, cache_request=None, _cache_warned=True,
+                                    true_condition=None, property_condition=lambda *a: None,
+                                    and_condition=lambda *a: None)
+    el._raw = raw
+    el._cache = None
+    el._subtree_cached = False
+    el._tid = threading.get_ident()
+    return el
+
+
+def test_find_all_retries_null_array_then_returns_hits():
+    """provider 回 NULL 数组不等于「没命中」：真机 resmon 上第一次 NULL、第二次回 1 万多条。
+
+    把 NULL 当空列表是假绿（明明命中却报 0 条）。这里要求重试一次并拿到结果。
+    """
+    class Arr:
+        Length = 2
+
+        def GetElement(self, i):
+            return object()
+
+    class Raw:
+        calls = 0
+
+        def FindAll(self, scope, cond):
+            Raw.calls += 1
+            return None if Raw.calls == 1 else Arr()
+
+    el = _bare_el(Raw())
+    got = el.find_all(scope=4, cached=False)
+    assert len(got) == 2
+    assert Raw.calls == 2
+
+
+def test_find_all_survives_two_null_arrays():
+    """连两次 NULL、第三次给结果也要拿到（资源监视器实测会连 NULL 两次）。"""
+    class Arr:
+        Length = 1
+
+        def GetElement(self, i):
+            return object()
+
+    class Raw:
+        calls = 0
+
+        def FindAll(self, scope, cond):
+            Raw.calls += 1
+            return Arr() if Raw.calls >= 3 else None
+
+    el = _bare_el(Raw())
+    assert len(el.find_all(scope=4, cached=False)) == 1
+    assert Raw.calls == 3
+
+
+def test_find_all_raises_when_null_array_persists():
+    """两次都是 NULL 就必须报错，不能悄悄返回 []。"""
+    from spycore.uiapp.errors import UiaError
+
+    class Raw:
+        def FindAll(self, scope, cond):
+            return None
+
+    el = _bare_el(Raw())
+    try:
+        el.find_all(scope=4, cached=False)
+    except UiaError as exc:
+        assert 'NULL' in str(exc)
+    else:
+        raise AssertionError('应为 UiaError，实际返回了结果')
+
+
+def test_com_apartment_nested_drops_runtime_only_at_outermost(monkeypatch):
+    """嵌套套间不能在内层退出时丢掉本线程 Runtime。
+
+    `find_top_window()` / `root_children()` / `top_level()` 内部各自再套一层
+    `com_apartment()`；内层退出就 drop 的话，`with com_apartment(): root_element();
+    find_top_window(...); root_element()` 里两次根不是同一个对象（第三方复核
+    2026-12-26 的建议-1）。
+    """
+    from spycore.uiapp import quick
+
+    drops, inits = [], []
+    monkeypatch.setattr(quick.comtypes, 'CoInitialize', lambda: inits.append(1))
+    monkeypatch.setattr(quick.comtypes, 'CoUninitialize', lambda: None)
+    monkeypatch.setattr(quick, 'drop_thread_runtime', lambda: drops.append(1))
+
+    with quick.com_apartment():
+        with quick.com_apartment():
+            pass
+        assert drops == [], '内层退出不该 drop_thread_runtime'
+    assert drops == [1], '最外层退出必须 drop_thread_runtime'
+    assert len(inits) == 2

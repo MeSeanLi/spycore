@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import warnings
 
 from .errors import (UiaAccessDenied, UiaError, UiaPatternUnsupported, UiaStale,
@@ -26,6 +27,11 @@ from .runtime import SCOPE_CHILDREN, SCOPE_DESCENDANTS, Runtime
 # 跨线程使用 Element 时是「提醒」还是「直接拒绝」。默认提醒：老代码里确有
 # 拿去做隐式 marshaling 的用法，一刀切抛异常会把它们全打断。
 _STRICT_THREAD = os.environ.get('SPYCORE_STRICT_THREAD', '') in ('1', 'true', 'yes')
+
+# 一次 FindAll 回 NULL 数组时最多再问几次、第 n 次前退避多久（秒）。高频自绘、树
+# 一直在动的窗口（资源监视器就是）会偶发 NULL，但那不等于「没命中」。
+_NULL_ARRAY_TRIES = 3
+_NULL_ARRAY_BACKOFF = 0.02
 
 
 def _alive(raw):
@@ -411,16 +417,31 @@ class Element:
         """
         cond = self._condition(**kwargs)
         op = 'find_all_cached' if cached else 'find_all'
-        try:
-            found = (self._raw.FindAllBuildCache(scope, cond, self._runtime.cache_request)
-                     if cached else self._raw.FindAll(scope, cond))
-        except Exception as exc:              # noqa: BLE001
-            if is_null_pointer(exc):          # comtypes 把「找不到」变成 ValueError
-                return []
-            if cached and _not_cached(exc):
-                self._warn_cache_rejected('find_all', exc)
-                return self.find_all(scope=scope, cached=False, **kwargs)
-            raise self._translate(exc, op) from exc
+        # provider 有时不回空数组，而是回**值为 NULL 的数组指针**——资源监视器
+        # 的 Descendants 实测就是这样：同一条件隔一会儿再问，给回几千上万条。
+        # 所以 NULL **不等于**「没命中」：当成空列表会把「明明命中了」静默变成
+        # 0 条，那是假绿。这里带短退避重试，几次都是 NULL 才如实报错，由调用方
+        # 决定自己再重试还是换策略。
+        found = None
+        for attempt in range(_NULL_ARRAY_TRIES):
+            try:
+                raw_found = (self._raw.FindAllBuildCache(scope, cond, self._runtime.cache_request)
+                             if cached else self._raw.FindAll(scope, cond))
+            except Exception as exc:          # noqa: BLE001
+                if is_null_pointer(exc):      # comtypes 把「找不到」变成 ValueError
+                    return []
+                if cached and _not_cached(exc):
+                    self._warn_cache_rejected('find_all', exc)
+                    return self.find_all(scope=scope, cached=False, **kwargs)
+                raise self._translate(exc, op) from exc
+            found = _alive(raw_found)
+            if found is not None:
+                break
+            if attempt + 1 < _NULL_ARRAY_TRIES:
+                time.sleep(_NULL_ARRAY_BACKOFF * (attempt + 1))
+        if found is None:
+            raise UiaError(f'provider 连 {_NULL_ARRAY_TRIES} 次都只回 NULL 元素数组（不是空结果）',
+                           op=op)
         return [Element(self._runtime, found.GetElement(i), cached=cached)
                 for i in range(found.Length)]
 
