@@ -14,6 +14,8 @@ $tests = @(
     'test_wait_primitives.py', 'test_window_helpers.py', '__init__.py'
 )
 
+
+
 robocopy "$src\spycore" "$dst\spycore" /MIR /NFL /NDL /NJH /NJS /XD __pycache__ | Out-Null
 Copy-Item "$src\pyproject.toml" "$dst\pyproject.toml" -Force
 Copy-Item "$src\pkg\README.md" "$dst\README.md" -Force
@@ -48,4 +50,12 @@ Push-Location $dst
 & 'D:\ControlCatcher\.venv\Scripts\python.exe' -m pytest tests -q --no-header -p no:cacheprovider
 Pop-Location
 
-
+# --- 版本一致性守卫（2026-12-26 加）：源树与发布树的 pyproject 版本必须一致，
+#     否则会发布出「代码是 0.2.14、元数据写 0.2.13」的错版（0.2.14 首推踩过这个坑）。
+$srcVer = (Select-String -Path "$src\pyproject.toml" -Pattern '^version').Line.Trim()
+$dstVer = (Select-String -Path "$dst\pyproject.toml" -Pattern '^version').Line.Trim()
+if ($srcVer -ne $dstVer) {
+    throw "版本不一致：源 $srcVer / 发布树 $dstVer（同步未完成，禁止发布）"
+}
+Write-Host "版本一致：$srcVer"
+# 注：版本守卫在复制之后跑，用来确认「源已升版且确实同步过去」，不是拦截复制。
