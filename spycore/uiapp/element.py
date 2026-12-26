@@ -19,7 +19,8 @@ import warnings
 from .errors import (UiaAccessDenied, UiaError, UiaPatternUnsupported, UiaStale,
                      UiaWrongThread, classify, is_no_clickable_point, is_null_pointer)
 from .patterns import PATTERN_IDS, interface_name
-from .props import (PID_IS_CONTROL_ELEMENT, PID_NATIVE_WINDOW_HANDLE, PROPERTY_IDS,
+from .props import (EXTRA_PROPERTY_IDS, PID_IS_CONTROL_ELEMENT,
+                    PID_NATIVE_WINDOW_HANDLE, PROPERTY_IDS,
                     control_type_legacy_name, control_type_name, default_for, live_value,
                     normalize)
 from .runtime import SCOPE_CHILDREN, SCOPE_DESCENDANTS, Runtime
@@ -369,6 +370,103 @@ class Element:
             if is_null_pointer(exc):
                 return 0
             raise self._translate(exc, 'get_live', detail='hwnd') from exc
+
+    # ------------------------------------------------ 额外属性（不进缓存请求）
+
+    def _extra(self, key: str, cast=None, empty=None):
+        """现取一次「不在 16 项冻结清单里」的属性。
+
+        为什么不进缓存请求：那 16 项是缓存请求、基准和测试的共同前提，改它要评审；
+        而且实测多加一项缓存属性会让整树请求按节点数线性变贵（``localized_control_type``
+        在 5400 节点上单项 +1295 ms）。这 11 项平时用不到，按需现取一次
+        （单项约 0.1~0.3 ms）才是对的口径。
+
+        读不到就返回 ``empty``（默认 ``None``）：NULL 指针是「这一项没有值」，
+        不是「读失败」，别让一次探测挂掉整段逻辑。其它异常照常翻译上抛。
+        """
+        pid = EXTRA_PROPERTY_IDS[key]
+        self._guard_thread()
+        try:
+            value = live_value(self._raw, pid)
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):
+                return empty
+            raise self._translate(exc, 'get_live', detail=key) from exc
+        if value is None:
+            return empty
+        return cast(value) if cast is not None else value
+
+    @property
+    def is_password(self) -> bool:
+        """是不是密码框（``IsPassword``）。**自动化第一步就该问这个**：
+        否则读出来的值会被原样写进日志/报告。读不到按 False。
+        """
+        return bool(self._extra('IsPassword', empty=False))
+
+    @property
+    def is_content_element(self) -> bool:
+        """是否属于内容视图（``IsContentElement``）；读不到按 False。"""
+        return bool(self._extra('IsContentElement', empty=False))
+
+    @property
+    def is_data_valid_for_form(self) -> bool:
+        """表单值当前是否合法（``IsDataValidForForm``）。
+
+        ``False`` 就是 provider 明确说「输入不合法」—— 校验场景直接问它，
+        别去正则猜文案。读不到按 True（不冤判）。
+        """
+        return bool(self._extra('IsDataValidForForm', empty=True))
+
+    @property
+    def is_required_for_form(self) -> bool:
+        """是否必填项（``IsRequiredForForm``）；读不到按 False。"""
+        return bool(self._extra('IsRequiredForForm', empty=False))
+
+    @property
+    def item_status(self) -> str:
+        """项状态文本（``ItemStatus``），例如「正在下载」「未读」；没有则为空串。"""
+        return self._extra('ItemStatus', str, '')
+
+    @property
+    def item_type(self) -> str:
+        """项类型文本（``ItemType``），例如「文档」「文件夹」；没有则为空串。"""
+        return self._extra('ItemType', str, '')
+
+    @property
+    def orientation(self) -> int:
+        """排列方向（``Orientation``）：0 不确定 / 1 横 / 2 竖；读不到为 0。
+
+        用数字不用字符串：与 ``control_type`` 一套口径（都是 UIA 枚举 id），
+        免得再维护一份「横/竖」的词表。
+        """
+        return self._extra('Orientation', int, 0)
+
+    @property
+    def culture(self) -> int:
+        """区域文化 LCID（``Culture``），例如 2052 = zh-CN；读不到为 0。
+
+        看控件被 provider 报成哪个语言，排查「中文界面读到英文类型名」时用。
+        """
+        return self._extra('Culture', int, 0)
+
+    @property
+    def provider_description(self) -> str:
+        """provider 自述（``ProviderDescription``），例如 ``Microsoft: MSAA Proxy``。
+
+        排查「这控件谁画的、走的哪个代理」时唯一可信的一项 —— 比按
+        FrameworkId 猜 UIA/Win32/MSAA 准。
+        """
+        return self._extra('ProviderDescription', str, '')
+
+    @property
+    def aria_role(self) -> str:
+        """ARIA role（``AriaRole``），Chromium/Gecko 系控件才有；没有则为空串。"""
+        return self._extra('AriaRole', str, '')
+
+    @property
+    def aria_properties(self) -> str:
+        """ARIA properties 原文（``AriaProperties``）；没有则为空串。"""
+        return self._extra('AriaProperties', str, '')
 
     # ---------------------------------------------------------------- 判等 / 命中点
 
@@ -788,6 +886,50 @@ class Element:
             raise self._translate(exc, 'get_first_child') from exc
         raw = _alive(raw)
         return None if raw is None else Element(self._runtime, raw)
+
+    def _walk_one(self, method: str):
+        """走一次 raw 视图 walker 拿单个邻居；NULL 指针一律当「没有」。
+
+        导航三兄弟（末子 / 上一个兄弟 / 下一个兄弟）与 :meth:`parent`、
+        :meth:`first_child` 同一套口径：都是**原始视图**、都只问一个、都不枚举整批。
+        非空结果过一次 ``_alive`` —— comtypes 在元素刚失效时可能回一个空壳而不是
+        抛错，交给调用方去读它才会炸，不如在这里就判掉。
+        """
+        try:
+            raw = getattr(self._runtime.raw_walker, method)(self._raw)
+        except Exception as exc:              # noqa: BLE001
+            if is_null_pointer(exc):
+                return None
+            raise self._translate(exc, 'walk_' + method) from exc
+        raw = _alive(raw)
+        return None if raw is None else Element(self._runtime, raw)
+
+    def last_child(self) -> 'Element | None':
+        """最后一个直接子元素；没有子级返回 None（``GetLastChildElement``）。
+
+        **别指望它省钱**（0.2.22 实测，批量靶 21 个直接子级）：走 walker 拿末子
+        100.5 ms，``children()[-1]`` 只要 33.2 ms —— WinForms 的 provider 在
+        ``GetLastChildElement`` 内部正是把子级枚举了一遍，还多付一次代理映射。
+        它存在是为了**语义**（老库 ``GetLastChildControl`` 的对应物、要不回整批时
+        也能取到最后一项），不是为了快。要快就 ``children()``。
+
+        子级多且只要最后一个 → 仍然 ``children()[-1]``；子级上万且只要相邻 →
+        :meth:`next_sibling`（那一条实测 1.4 ms）。
+        """
+        return self._walk_one('GetLastChildElement')
+
+    def next_sibling(self) -> 'Element | None':
+        """下一个兄弟（``GetNextSiblingElement``）；没有则 None。
+
+        这一条**真的**比枚举快（0.2.22 实测，批量靶 21 个直接子级）：
+        走一步 1.4 ms，``children()[1]`` 要 33.0 ms —— 24×。列表里逐行走表
+        （「下一个」按钮连点、遍历同级项）优先用它，别反复 ``children()``。
+        """
+        return self._walk_one('GetNextSiblingElement')
+
+    def previous_sibling(self) -> 'Element | None':
+        """上一个兄弟（``GetPreviousSiblingElement``）；没有则 None。"""
+        return self._walk_one('GetPreviousSiblingElement')
 
     # ---------------------------------------------------------------- 文本
 

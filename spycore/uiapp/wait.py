@@ -110,6 +110,71 @@ def wait_gone(element, timeout: float = 5.0, interval: float = 0.05, *,
     return True
 
 
+def find_first(parent, timeout: float = 5.0, interval: float = 0.05, *,
+               depth: 'int | None' = None, scope=None,
+               clock=time.monotonic, sleep=time.sleep, **conditions):
+    """在 ``parent`` 下轮询查找第一个命中项；等不到抛 :class:`UiaTimeout`。
+
+    这就是老包 ``control.Exists(maxSearchSeconds, searchIntervalSeconds)`` 的等价物，
+    只是**命中就返回元素本身**，而不是让你再回头按同一串条件调一次
+    :meth:`Element.find_first`（那第二次找的是「现在的界面」，中间状态可能已经变了）。
+
+        edit = wait.find_first(dlg, 3.0, automation_id='EDT')
+        wait.find_first(dlg, 1.0, name='就绪', depth=1)     # 只在直接子级里找
+
+    ``conditions`` 原样转给 :meth:`Element.find_first`（``name`` /
+    ``class_name`` / ``automation_id`` / ``control_type`` 四项精确条件），
+    ``depth`` / ``scope`` 显式给才转发 —— 保持 ``find_first`` 的默认语义不被这里改写。
+
+    ``interval=0`` 是紧凑轮询（默认 0.05 s）：一次 ``FindFirst`` 起步 1 ms 级，
+    但目标进程忙时会到几十毫秒，所以别把 interval 压到 0 去等一个慢 provider，
+    会把一个核打满。
+    """
+    kwargs = dict(conditions)
+    if depth is not None:
+        kwargs['depth'] = depth
+    if scope is not None:
+        kwargs['scope'] = scope
+    return wait_until(lambda: parent.find_first(**kwargs), timeout, interval,
+                      clock=clock, sleep=sleep,
+                      what='控件出现' + _describe(kwargs))
+
+
+def window(title: str, timeout: float = 5.0, interval: float = 0.05, *,
+           clock=time.monotonic, sleep=time.sleep):
+    """等某个标题的顶层窗口出现；等到返回 :class:`Element`，等不到抛 :class:`UiaTimeout`。
+
+    给「点了按钮，新窗口正在弹」这种场景用 —— 不要 ``sleep(1)`` 猜。底层是
+    :func:`spycore.uiapp.quick.window`；标题按**完全相等**匹配（与 ``quick.window``
+    同一口径，不做前缀/正则），要模糊匹配请在 :func:`wait_until` 里自己列窗口按 ``in`` 判断。
+
+    **代价不对称，别把 interval 设得很小**（0.2.22 实测）：``FindWindowW`` 找得到句柄时
+    一次 1~2 ms；**找不到时**要退去枚举整个桌面顶层窗口，本机同一函数实测 85 ms ~ 1.7 s
+    （随桌面窗口数与机器负载起伏，跨运行差 20×）。窗口真会弹的场景，第一次探到就返回，
+    代价只有那一次毫秒级命中；窗口根本不会弹的场景，一次 ``timeout=5 / interval=0.05``
+    会白跑几十次全桌面枚举。所以要等就按「它大概多久会出来」给 ``timeout``，
+    ``interval`` 给 0.2~0.5 更合适。
+
+        dlg = wait.window('另存为', 3.0, 0.2)
+    """
+    from . import quick
+    return wait_until(lambda: quick.window(title), timeout, interval,
+                      clock=clock, sleep=sleep, what=f'窗口出现（标题 {title!r}）')
+
+
+def _describe(kwargs: dict) -> str:
+    """把查找条件压成一句短话，只用于超时消息。"""
+    if not kwargs:
+        return ''
+    parts = []
+    for key in ('name', 'automation_id', 'class_name', 'control_type', 'depth'):
+        if key in kwargs:
+            parts.append(f'{key}={kwargs[key]!r}')
+    if not parts:
+        parts = [f'{len(kwargs)} 项条件']
+    return '（' + ', '.join(parts) + '）'
+
+
 def wait_change(read, base, timeout: float = 5.0, interval: float = 0.0, *,
                 clock=time.monotonic, sleep=time.sleep, what: str = '值变化') -> float:
     """等到 ``read()`` 变得**不等于** ``base``；返回实际等了多久（秒）。

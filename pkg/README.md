@@ -410,6 +410,68 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+### 0.2.22（2026-12-26）
+
+按第三方独立复核（2026-12-26 那份，0 阻断 / 0 严重 / 4 建议）里「普通使用者最先撞上的缺口」补三组能力。
+三组都是**新增**，老调用零改动。
+
+**1. 带超时轮询的查找：`wait.find_first` / `wait.window`**
+
+老包有 `control.Exists(maxSearchSeconds, searchIntervalSeconds)`，我们此前只有「等一个**已有**元素」的
+`wait_exists` —— 想等「某个还没出现的控件」得自己 `while True: sleep()`。现在：
+
+```python
+edit = wait.find_first(dlg, 3.0, automation_id='EDT')       # 命中就返回元素本身
+dlg  = wait.window('另存为', 3.0)                            # 等新窗口弹出
+```
+
+- **命中返回元素**，不是 True：不用再按同一串条件回头找一次（那时界面可能已经变了）。
+- 条件原样转发给 `find_first`（`name` / `class_name` / `automation_id` / `control_type`）；
+  `depth` / `scope` **显式给才转发**，不改写 `find_first` 的默认语义。
+- 超时消息带条件与**轮询次数**：`等待控件出现（name='就绪'）超时：实际等 3.002s（预算 3s）/ 轮询 61 次未成立`——
+  一眼能分清「等太短」还是「目标没反应」。
+- `wait.window` 的代价**不对称**（0.2.22 实测）：`FindWindowW` 找得到句柄时一次 1~2 ms；
+  找不到时要退去枚举整个桌面顶层窗口，同一函数实测 **85 ms ~ 1.7 s**（随桌面窗口数与负载起伏，跨运行差 20×）。
+  所以窗口真会弹时第一次探到就返回、只付毫秒级；窗口不会弹时 `timeout=5 / interval=0.05` 会白跑几十次全桌面枚举 ——
+  `interval` 给 0.2~0.5 更合适。标题按完全相等匹配。
+
+**2. 导航三兄弟：`last_child()` / `next_sibling()` / `previous_sibling()`**
+
+老包有 `GetLastChildControl` / `GetNextSiblingControl` / `GetPreviousSiblingControl`，我们只有
+`first_child()` / `parent()`。现在补齐，都走 **raw 视图** walker、都只问一个、NULL 指针一律当「没有」。
+
+**实测过、如实说**（批量靶 21 个直接子级，本机 WinForms）：
+
+| 做法 | 中位 |
+|---|---|
+| `next_sibling()` 走一步 | **1.4 ms** |
+| `children()[1]` 整批再取 | 33.0 ms |
+| `last_child()` 走一步 | **100.5 ms** |
+| `children()[-1]` 整批再取 | **33.2 ms** |
+
+也就是说：**兄弟导航快 24×，末子导航反而慢 3×** —— WinForms 的 provider 在
+`GetLastChildElement` 内部正是把子级枚举了一遍，还多付一次代理映射。`last_child()` 留着是为了
+语义完整（要不回整批时也能取到最后一项），**不是**为了快；只要末子请仍用 `children()[-1]`。
+这条写进 docstring 了，免得后来人当优化用。
+
+**3. 11 个常用但此前没暴露的属性**
+
+`is_password` / `is_content_element` / `is_data_valid_for_form` / `is_required_for_form` /
+`item_status` / `item_type` / `orientation` / `culture` / `provider_description` /
+`aria_role` / `aria_properties`。
+
+- **不进那 16 项缓存请求**：那 16 项是缓存请求、基准、测试的共同前提，改要评审；而且实测多加一项
+  缓存属性会按节点数线性变贵（`localized_control_type` 在 5400 节点上单项 +1295 ms）。
+  这 11 项按需现取，本机实测**单项 0.10~0.15 ms**（`provider_description` 最贵 0.154 ms）。
+- 读不到（NULL 指针）返回**安全空值**而不是抛：布尔按各自语义给默认（`is_data_valid_for_form`
+  读不到按 `True`，不冤判表单非法），文本给 `''`，枚举给 `0`。
+- `is_password` 单独强调：**自动化第一步就该问它**，否则读出来的值会被原样写进日志/报告。
+
+门禁：`pytest tests` **1340 passed / 29 skipped / 323 subtests passed**（比 0.2.21 的 1309 多 31 条：
+`tests/test_wait_search_nav.py` 20 条、`tests/test_nav_props_live.py` 11 条），`pyflakes spycore` 干净。
+真机核对：`tests/test_nav_props_live.py` 11 条在批量靶（426 元素）上全绿，
+`last_child() == children()[-1]`、`next_sibling() == children()[1]` 用 `same()` 交叉验证过。
+
 ### 0.2.21（2026-12-26）
 
 三件事：修一个**版本号会报错版本**的真事故、补一份迁移指南、把 `find_first` 的裁剪改成命中即停。

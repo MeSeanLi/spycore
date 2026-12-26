@@ -28,7 +28,12 @@
 | 批量按属性 | `win.find_all(name=..., control_type=..., automation_id=..., class_name=...)` | `control_type` 要**整数 id**：`control_type_id('Button')` |
 | `ctrl.GetParentControl()` | `ctrl.parent()` | **原始视图**，与建树同一视图（控件视图会错层） |
 | `auto.ControlsAreSame(a, b)` | `a.same(b)` | 任一方失效抛 `UiaStale`，不返回 `False` |
-| `ctrl.Exists()` | `ctrl.is_enabled` / 重新 `find_first` | 我们不提供「存在性」假象：元素没了就是 `UiaStale` |
+| `ctrl.Exists()`（不带超时） | `ctrl.is_enabled` / 重新 `find_first` | 我们不提供「存在性」假象：元素没了就是 `UiaStale` |
+| `ctrl.Exists(maxSearchSeconds, searchIntervalSeconds)` | `wait.find_first(parent, timeout, interval, **条件)` | **命中返回元素本身**；等不到抛 `UiaTimeout`（消息带轮询次数） |
+| 等一个新窗口弹出 | `wait.window('另存为', 3.0)` | 走 `FindWindowW` 快路，标题完全相等匹配 |
+| `ctrl.GetLastChildControl()` | `ctrl.last_child()` | 语义对齐；**实测比 `children()[-1]` 慢 3×**（provider 内部照样整批枚举），只要末子仍用 `children()[-1]` |
+| `ctrl.GetNextSiblingControl()` | `ctrl.next_sibling()` | 实测 1.4 ms vs `children()[1]` 33.0 ms（**24×**），遍历同级项优先用它 |
+| `ctrl.GetPreviousSiblingControl()` | `ctrl.previous_sibling()` | 同上 |
 
 ## 3. 读属性
 
@@ -45,6 +50,15 @@
 | `ctrl.GetValuePattern().Value` | `actions.get_value(ctrl)`（拿不到抛 `UiaPatternUnsupported`） |
 | `ctrl.GetTextPattern().DocumentRange.GetText()` | `ctrl.text()` / `ctrl.document_text()` |
 | 身份四件套 | `quick.identify(ctrl)` → `{type, name, aid, class_name, runtime_id}` |
+| `ctrl.IsPassword` | `ctrl.is_password` |
+| `ctrl.IsContentElement` | `ctrl.is_content_element` |
+| `ctrl.IsRequiredForForm` | `ctrl.is_required_for_form` |
+| `ctrl.IsDataValidForForm` | `ctrl.is_data_valid_for_form`（读不到按 `True`，不冤判） |
+| `ctrl.ItemStatus` / `ctrl.ItemType` | `ctrl.item_status` / `ctrl.item_type` |
+| `ctrl.Orientation` | `ctrl.orientation`（0 不定 / 1 横 / 2 竖） |
+| `ctrl.Culture` | `ctrl.culture`（LCID，2052 = zh-CN） |
+| `ctrl.ProviderDescription` | `ctrl.provider_description` |
+| `ctrl.AriaRole` / `ctrl.AriaProperties` | `ctrl.aria_role` / `ctrl.aria_properties` |
 
 ## 4. 动手
 

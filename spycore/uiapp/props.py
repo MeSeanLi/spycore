@@ -184,9 +184,26 @@ PROPERTY_NAME_PIDS: dict[str, int] = {
     'LocalizedControlType': 30004,
     'Name': 30005,
     'NativeWindowHandle': 30020,
+    'Orientation': 30023,
     'PositionInSet': 30152,
+    'ProviderDescription': 30107,
     'ProcessId': 30002,
     'SizeOfSet': 30153,
+}
+
+#: 0.2.22 起的「常用但不进缓存请求」属性：名字 -> PropertyId（复用上面的表）。
+#: 这些不塞进 16 项冻结清单（清单是缓存请求/基准/测试的共同前提，改它要评审），
+#: 只在 ``Element`` 上按需现取。挑这 11 个的依据是第三方复核的缺口清单：
+#: 表单校验（``is_required_for_form`` / ``is_data_valid_for_form``）、
+#: 无障碍（``aria_role`` / ``aria_properties`` / ``culture``）、
+#: 密码框判断（``is_password``，自动化里必须先认出来别把密码打进日志）、
+#: 列表项状态（``item_status`` / ``item_type``）、方向（``orientation``）、
+#: provider 归因（``provider_description``，排查「这控件谁画的」）。
+EXTRA_PROPERTY_IDS: dict[str, int] = {
+    k: PROPERTY_NAME_PIDS[k]
+    for k in ('IsPassword', 'IsContentElement', 'IsDataValidForForm',
+              'IsRequiredForForm', 'ItemStatus', 'ItemType', 'Orientation',
+              'Culture', 'ProviderDescription', 'AriaRole', 'AriaProperties')
 }
 
 #: 值本身是「元素引用 / 元素集合」的属性：显示前必须换成名字，别把 COM 指针
