@@ -130,3 +130,62 @@ class WindowCloseTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class HumanIgnoredOnPatternPath(unittest.TestCase):
+    """走 Invoke / LegacyIAccessible 时 human/hold 无效，必须**说出来**。
+
+    0.2.14 前是静默忽略：调用方传 human=True、拿到 'Invoke'，以为点了拟人轨迹，
+    实际一次鼠标都没动（第三方复核 2026-12-26 建议-6）。现在每 runtime 报一次
+    RuntimeWarning，批量点击不会刷屏。
+    """
+
+    def setUp(self):
+        from spycore.uiapp import actions
+        actions._HUMAN_IGNORED_WARNED.clear()
+
+    def test_warns_once_per_runtime_when_human_ignored(self):
+        import warnings
+
+        from spycore.uiapp import actions
+
+        class Pattern:
+            def Invoke(self):
+                return None
+
+        class El:
+            _runtime = object()
+
+            def pattern(self, pattern_id):
+                return Pattern()
+
+        el = El()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            self.assertEqual(actions.click(el, human=True), 'Invoke')
+            actions.click(el, human=True)          # 第二个元素，同 runtime
+        msgs = [str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)]
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn('human/hold', msgs[0])
+        self.assertIn('Invoke', msgs[0])
+
+    def test_no_warning_when_params_default(self):
+        import warnings
+
+        from spycore.uiapp import actions
+
+        class Pattern:
+            def Invoke(self):
+                return None
+
+        class El:
+            _runtime = object()
+
+            def pattern(self, pattern_id):
+                return Pattern()
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            self.assertEqual(actions.click(El()), 'Invoke')
+        self.assertEqual([w for w in caught if issubclass(w.category, RuntimeWarning)], [])
+

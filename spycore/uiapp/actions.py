@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 from collections import namedtuple
+import warnings
 
 from . import input as _input
 from .patterns import PATTERN_IDS
@@ -69,8 +70,33 @@ def _call(target, dotted: str, args):
 # ------------------------------------------------------------------ 鼠标类动作
 
 
+#: 已就「非 point 路径忽略 human/hold」提醒过的 runtime（每 runtime 一次）。
+_HUMAN_IGNORED_WARNED = set()
+
+
+def _warn_human_ignored(element, path: str) -> None:
+    """``human``/``hold`` 只对坐标回退有意义，走模式路径时要说一声。
+
+    以前这两条是被**静默忽略**的：调用方传了 ``human=True``、拿到返回值
+    ``'Invoke'``，以为点带拟人轨迹，实际一次鼠标都没动（第三方复核
+    2026-12-26 建议-6 抓到的）。返回值里虽有路径名，但要翻文档才知道意味着
+    「参数没生效」，所以这里给一条 ``RuntimeWarning``，每个 runtime 只报一次，
+    免得批量点击刷屏。
+    """
+    rt = getattr(element, '_runtime', None)
+    key = id(rt)
+    if key in _HUMAN_IGNORED_WARNED:
+        return
+    _HUMAN_IGNORED_WARNED.add(key)
+    warnings.warn(
+        f'actions.click 走了 {path} 模式路径：human/hold 只对坐标回退有意义，'
+        f'本次传的拟人轨迹与按住时长没有生效（要真走鼠标请用 input.click）',
+        RuntimeWarning, stacklevel=3)
+
+
 def _click(element, *, button='left', count=1, human=None, hold=0.0):
     """先试模式，再退回坐标点击；返回用掉的路径名，便于日志与排查。"""
+    wants_human = bool(human) or hold > 0
     if count == 1 and button == 'left':
         for pattern_name, member in (('Invoke', 'Invoke'),
                                      ('LegacyIAccessible', 'DoDefaultAction')):
@@ -79,9 +105,11 @@ def _click(element, *, button='left', count=1, human=None, hold=0.0):
                 continue
             try:
                 _call(pattern, member, ())
-                return pattern_name
             except Exception:              # noqa: BLE001  模式存在但拒绝执行
                 continue
+            if wants_human:
+                _warn_human_ignored(element, pattern_name)
+            return pattern_name
     kwargs = {'button': button, 'count': count}
     if human is not None:
         kwargs['human'] = human

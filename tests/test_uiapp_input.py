@@ -132,8 +132,9 @@ class HumanLikeSwitch(unittest.TestCase):
                 mock.patch.object(I, '_send') as sent, \
                 mock.patch.object(I.time, 'sleep'):
             I.click(40, 80)
-        # 4 步轨迹 + 1 次精确到位 + 1 批按键
-        self.assertEqual(sent.call_count, 6)
+        # 4 步轨迹（末步 factor=1 已精确落点）+ 1 批按下抬起 = 5 次
+        # 0.2.14 前这里是无条件 6 次：轨迹跑完又补了一次 move_to（第三方复核建议-3）
+        self.assertEqual(sent.call_count, 5)
 
     def test_single_call_override(self):
         I.set_human_like(False, steps=4, duration=0.04)
@@ -142,7 +143,7 @@ class HumanLikeSwitch(unittest.TestCase):
                 mock.patch.object(I, '_send') as sent, \
                 mock.patch.object(I.time, 'sleep'):
             I.click(40, 80, human=True)        # 全局关，单次开
-        self.assertEqual(sent.call_count, 6)
+        self.assertEqual(sent.call_count, 5)
         self.assertFalse(I.human_like_profile()['enabled'])
         self.assertFalse(I.human_like_profile()['enabled'])
 

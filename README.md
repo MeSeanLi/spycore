@@ -241,7 +241,19 @@ D:\DoubaoOut\venv-orig\Scripts\python.exe bench\api_ab.py --stack old --rounds 3
 | `Click()` 里写死的按住时长 `sleep(0.05)`（`waitTime=0` 也去不掉） | 50 ms | 默认 0，需要时传 `hold=0.05` |
 | `simulateMove=True` 的光标平滑移动 | 110 ms（起点近）~ 411 ms（783 px 远） | 默认直连；`human_like` 打开后 0.10 s 走完 |
 
-所以「同语义」（`simulateMove=False, waitTime=0`）下老包仍要 **51.8 ms**、本层 0.97 ms（**~52×**，第三方独立靶窗实测）；开箱口径（`simulateMove=True` + 默认 waitTime）远处点击是 **1033 ms vs 本层 1.1 ms**。上表那 2.69 ms vs 115 ms 是「默认档 vs 默认档」，别拿它当唯一结论。
+所以「同语义」（`simulateMove=False, waitTime=0`）下老包仍要 **~52 ms**、本层 ~1 ms（**40×~52×**）；开箱口径（`simulateMove=True` + 默认 waitTime）远处点击是 **1030 ms vs 本层 ~1.1 ms**。上表那 2.69 ms vs 115 ms 是「默认档 vs 默认档」，别拿它当唯一结论。
+
+**这张表的数字依赖机器与起点，只当量级看**。口径：本机（双屏 3840×1080、主屏 1920×1080）、空载、
+20 次取中位；「起点」是点击前光标到目标中心的像素距离。同一个 `simulateMove` 分量，两方各测一组，
+差的是起点不是实现：
+
+| 分量 | 起点很近 | 783 px | 另一组远景 |
+|---|---|---|---|
+| `simulateMove` 平滑移动 | 43.9 ms | 473 ms（起点 783 px） | 302 ms（起点 `(60,60)`） |
+| 尾部硬睡 | 500 ms | 508.9 ms | — |
+| 按住 `sleep(0.05)` | 50 ms | 53.9 ms | — |
+
+所以引用这些数时请带上起点，或者干脆只记「老包固定搭进去 ~550 ms 的睡，本层是 1 ms 级」。
 
 那「动作之后该等多久」怎么解决？老包的答案是猜一个固定时长，本层的答案是**等一个便宜的事实**（`spycore.uiapp.wait`）：
 
@@ -256,7 +268,10 @@ actions.set_value(edit, 'abc')
 wait.wait_value(edit, 'abc')                      # 写值的配套，别 sleep
 ```
 
-`wait_change` / `wait_value` 默认 `interval=0`（紧凑轮询，读一次缓存属性约 0.15 ms，不会打满 CPU）；超时抛 `UiaTimeout` 并在消息里带上耗时与轮询次数，不返回 `False` 让调用方去猜。所以「点一下并确认生效」是 2.5 ms 级，而不是 500 ms 级，慢界面照样等得到（`timeout` 默认 5 s，可调）。
+`wait_change` / `wait_value` 默认 `interval=0`（紧凑轮询，读一次缓存属性约 0.15 ms，不会打满 CPU）。
+`interval>0` 走 `time.sleep`，**实际步长比设定值粗**：Windows 定时精度约 1.5~2 ms，设 `1 ms` 实测约
+`1.9 ms`、设 `200 ms×` 累计会偏长（第三方复核：k=200 实测 279 ms / 理论 150 ms，k=260 实测 894 ms / 理论 750 ms）。
+要精确节拍就自己在外层控制，别指望 `interval` 是硬时钟；超时抛 `UiaTimeout` 并在消息里带上耗时与轮询次数，不返回 `False` 让调用方去猜。所以「点一下并确认生效」是 2.5 ms 级，而不是 500 ms 级，慢界面照样等得到（`timeout` 默认 5 s，可调）。
 
 复跑：
 
@@ -273,12 +288,12 @@ D:\DoubaoOut\venv-orig\Scripts\python.exe bench\action_latency.py --stack old --
 `0.2.12` 修掉一个历史缺陷：`move_to` 只发 `MOUSEEVENTF_ABSOLUTE`，没带 `MOUSEEVENTF_VIRTUALDESK`，
 于是 Windows 把 0~65535 按**主屏**宽度折算——双屏 3840×1080 下要 `x=883` 实际落到 `441`，副屏完全点不到。
 现在坐标按虚拟屏归一化、标志位也带 `VIRTUALDESK`，实测主屏 `(100,100)/(883,127)/(1910,1070)` 与
-副屏 `(2000,300)/(3700,900)` 落点误差 ≤1 px（归一化取整造成），副屏窗口上 `click_center` 与
+副屏 `(2000,300)/(3700,900)` 落点误差**每轴** ≤1 px（欧氏最大 1.414 px，归一化取整造成），副屏窗口上 `click_center` 与
 `actions.click` 均 3/3 命中。
 
 ### 拟人轨迹是可关的开关，不是默认行为
 
-默认**不**拟人：一次 `SendInput` 直接到位（2.7 ms 级）。要人手轨迹（演示、拖拽、部分应用的「瞬移即非真人」试探）用开关：
+默认**不**拟人：一次 `SendInput` 移动 + 一次合批 `SendInput`（同一批里带 down/up），共 2 批 3 个事件（2.7 ms 级）。要人手轨迹（演示、拖拽、部分应用的「瞬移即非真人」试探）用开关：
 
 ```python
 from spycore.uiapp import actions, input as I
@@ -296,7 +311,8 @@ actions.click(element, human=True, hold=0.05)    # 动作层也能带（仅坐�
 ```
 
 实测（副屏、起点距目标 647 px）：直连 24 ms / 拟人默认档 128 ms / 直连 `hold=0.05` 52 ms，
-三种全部 3/3 命中。代价是可控的：`steps` 与 `duration` 都由你定，不想要就一个 `False`。
+三种全部 3/3 命中。默认档共 **17 批 `SendInput` / 18 个事件**（16 步移动 + 1 批 down/up）——0.2.14 前是
+18 批 / 19 个事件，末尾那一次重复移动是多余的（轨迹末步 `factor=1` 已经精确落点），第三方复核抓到后去掉了。代价是可控的：`steps` 与 `duration` 都由你定，不想要就一个 `False`。
 
 ## 线程与 COM
 
@@ -342,6 +358,25 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 可以商用、改、闭源再分发；再分发时保留许可与版权声明、标注改过的文件。许可**明示授予专利许可**（第 3 条），也**不授予商标权**（第 6 条）——别用 `spycore` 当你自己产品的名字。
 
 ## 版本
+
+### 0.2.14（2026-12-26）
+
+按第三方（WorkBuddy，独立 venv + 自建 Win32 靶窗）对 0.2.12 的 6 条复核建议逐条处理，
+**2 条真问题、4 条文档口径**，没有新增 API：
+
+- **修**：`input.click(human=True)` 末尾重复一次 `move_to` —— 轨迹末步 `factor=1` 已精确落点，
+  之前又无条件移动一次，每次拟人点击多 1 批 `SendInput`（18 批/19 事件 → **17 批/18 事件**）。
+  `_move_human()` 现在返回「是否已精确落点」，`click()` 据此跳过重复移动。
+- **修**：`actions.click` 在 `Invoke`/`LegacyIAccessible` 路径**静默丢弃** `human`/`hold` ——
+  调用方拿到返回值以为点了拟人轨迹，实际一次鼠标没动。现在每 runtime 一条 `RuntimeWarning`，
+  批量点击不刷屏；默认参数不报。
+- **文档**：默认路径改为「一次移动 + 一次合批 `SendInput`（含 down/up），2 批 3 事件」；落点误差写明
+  **每轴** ≤1 px（欧氏最大 1.414 px）；动作层归因表补测试机/起点/中位口径，并加入第三方第二组数字
+  （`simulateMove` 43.9 / 473 / 302 ms 随起点变化）；`wait_change(interval>0)` 注明 Windows 定时精度
+  使实际步长偏粗（设 1 ms 实测 ~1.9 ms）。
+
+验证：`pytest tests` 全绿（+2 条告警单测、修正 2 条按旧口径写的步数断言）；真机复跑拟人点击
+17 批/18 事件、直连 2 批/3 事件；`actions.click(btn, human=True)` 返回 `Invoke` 并给 1 条告警、第二次 0 条。
 
 - `0.2.13`：补齐老包 API 面里的「探针类」入口（`Element.same()`、`Element.clickable_point()`、`quick.identify()`、`quick.element_from_point()`、`quick.element_from_cursor()`、`quick.element_from_handle()`、`quick.focused_element()`、`quick.peek_at_point()`、`quick.peek_at_cursor()`），并交付一件新的对标件 `bench/api_ab_sameproc.py`。
   用干净 venv 枚举老包 2.0.29 的 **295 个模块级符号 / 124 个 `Control` 方法 / 138 个 `WindowControl` 方法**，与 spycore 实际 `def` 名做差集，得到 **132 个候选 / 112 项名义缺口**（其中大量是本不必对齐的控制台、剪贴板、热键、HWND 工具）。本版只补**只读、语义中性**的一组——它们不改任何既有判级/匹配语义：`same()` 走 `CompareElements`（不比 RuntimeId）、`clickable_point()` 拿不到返回 `None`、`peek_at_*` 自带套间返纯数据、`element_from_*` / `focused_element` 返回活 `Element`（契约同 `root_element()`）。`top_level()` / `find_top_window()` 顺手改为复用 `identify()`，去掉一处重复拼装。

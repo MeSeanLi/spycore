@@ -203,22 +203,30 @@ def _ease(fraction: float) -> float:
 
 
 def _move_human(x: int, y: int, *, steps: int | None = None,
-                duration: float | None = None) -> None:
+                duration: float | None = None) -> bool:
+    """拟人轨迹移动；返回**光标是否已经精确落在 (x, y)**。
+
+    返回值是给 :func:`click` 用的：末尾那步 ``factor = ease(1) = 1`` 一定精确
+    落点，调用方不必再补一次 ``move_to`` —— 0.2.14 前无条件补了，等于每次拟人
+    点击多一次 ``SendInput``（17 步移动 / 18 次调用，第三方复核 2026-12-26
+    建议-3 抓到）。
+    """
     steps = HUMAN_LIKE_STEPS if steps is None else max(1, int(steps))
     duration = HUMAN_LIKE_DURATION if duration is None else max(0.0, float(duration))
     start = cursor_pos()
     if start is None or steps <= 1 or duration <= 0:
         move_to(x, y)
-        return
+        return True
     sx, sy = start
     if (sx, sy) == (x, y):
-        return
+        return True
     slice_seconds = duration / steps
     for index in range(1, steps + 1):
         factor = _ease(index / steps)
         move_to(round(sx + (x - sx) * factor), round(sy + (y - sy) * factor))
         if index < steps:
             time.sleep(slice_seconds)
+    return True
 
 
 def click(x: int, y: int, *, button: str = 'left', count: int = 1,
@@ -240,9 +248,9 @@ def click(x: int, y: int, *, button: str = 'left', count: int = 1,
     nx, ny = normalize(x, y)
     if human is None:
         human = HUMAN_LIKE
-    if human:
-        _move_human(x, y)
-    move_to(x, y)
+    landed = _move_human(x, y) if human else False
+    if not landed:
+        move_to(x, y)
     if hold > 0:
         for index in range(max(1, count)):
             if index:
