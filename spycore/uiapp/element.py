@@ -24,6 +24,7 @@ from .props import (EXTRA_PROPERTY_IDS, PID_IS_CONTROL_ELEMENT,
                     control_type_id, control_type_legacy_name, control_type_name,
                     default_for, live_value, normalize)
 from .runtime import SCOPE_CHILDREN, SCOPE_DESCENDANTS, Runtime
+from .screen import physical_coords
 
 # 跨线程使用 Element 时是「提醒」还是「直接拒绝」。默认提醒：老代码里确有
 # 拿去做隐式 marshaling 的用法，一刀切抛异常会把它们全打断。
@@ -85,6 +86,25 @@ def _clip(text: str, limit: int) -> str:
     return text
 
 
+def _process_alive(pid: int) -> bool:
+    """进程还在不在（不依赖 UIA）：``OpenProcess`` 打开成功即活。
+
+    打不开且错误码是 ``ERROR_ACCESS_DENIED (5)`` 时也算活 —— 那正是「受保护进程」，
+    它确实在跑，只是不让我们问。其余失败（``ERROR_INVALID_PARAMETER``，进程已退出）
+    算死。这条判据只在出错路径上用，不开进程句柄以外的动作。
+    """
+    if pid <= 0:
+        return False
+    import ctypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if handle:
+        kernel32.CloseHandle(handle)
+        return True
+    return ctypes.get_last_error() == 5      # ERROR_ACCESS_DENIED：在跑，只是不给开
+
+
 def _not_cached(exc: BaseException) -> bool:
     """provider 报「这项没进缓存」：E_INVALIDARG(0x80070057) / E_FAIL 同源。
 
@@ -100,7 +120,8 @@ def _not_cached(exc: BaseException) -> bool:
 
 class Element:
     """一个 UIA 元素的句柄。线程绑定：只在持有它的 COM 线程上使用。"""
-    __slots__ = ('_runtime', '_raw', '_cache', '_subtree_cached', '_tid', '_patterns')
+    __slots__ = ('_runtime', '_raw', '_cache', '_subtree_cached', '_tid', '_patterns',
+                 '_was_readable')
 
     def __init__(self, runtime: Runtime, raw, *, cached: bool = False) -> None:
         self._runtime = runtime
@@ -116,6 +137,11 @@ class Element:
         # 只有它为 True 时 children() 才敢走 GetCachedChildren —— 那是一
         # 次本地结构展开，没有跨进程往返。
         self._subtree_cached = False
+        # 这个元素**有没有成功读到过属性**。只在出错归因时用：provider 回
+        # E_ACCESSDENIED 时，「以前读到过、现在读不动」= 元素没了（窗口关了），
+        # 「从来没读到过」= 大概率是真权限问题（UIPI / 受保护进程）。
+        # 见 `_looks_dead`。
+        self._was_readable = bool(cached)
         # 创建它的线程。COM 指针只能在同一个 apartment/线程上用；跨线程传
         # Element 靠隐式 marshaling 偶尔能跑通，那是运气不是契约（外部验收
         # S-3）。默认第一次越界用给一条 RuntimeWarning，设
@@ -235,12 +261,36 @@ class Element:
         return err
 
     def _looks_dead(self) -> bool:
-        """读一次 ProcessId 试探元素是否还可达；读不到就是死了。"""
+        """``E_ACCESSDENIED`` 之后的反向探测：元素「没了」还是「真没权限」。
+
+        两条证据，从便宜到贵：
+
+        1. **缓存里已经有 ProcessId**（子树缓存必然带）→ 直接问系统这个进程还在不在，
+           零跨进程调用。进程没了 = 失效；进程在 = 权限问题。
+        2. 没有缓存 pid → 现问一次 ``ProcessId``：回一个号码说明元素还活着（权限问题）；
+           回「元素不可用」一类错误说明失效；回**同一个 E_ACCESSDENIED** 说明判不了 ——
+           按**权限**处理。
+
+        第 2 条的第 3 种情形是 0.2.28 收紧的：以前「二次探测也失败就判死」会把真正的
+        UIPI / 受保护进程一律报成 :class:`UiaStale`，调用方按失效分支重试就会一直打转，
+        永远看不到「权限不足」这个真因。现在只把「有明确失效证据」判死。
+        """
+        pid = None
+        cache = self._cache
+        if cache is not None:
+            pid = cache.get(PROPERTY_IDS['process_id'])
+        if pid:
+            return not _process_alive(int(pid))
         try:
             self._raw.GetCurrentPropertyValue(PROPERTY_IDS['process_id'])
-        except Exception:                     # noqa: BLE001  读不到即判失效
+            return False
+        except Exception as exc:              # noqa: BLE001
+            if isinstance(classify(exc), UiaAccessDenied):
+                # 同一个 E_ACCESSDENIED，分不出「刚关窗」和「受保护进程」。
+                # 用历史证据收口：这个元素**以前读到过**，现在连探针都读不动 ——
+                # 那就是没了（窗口关了/进程退了）；从来没读到过 —— 按权限报。
+                return bool(getattr(self, '_was_readable', False))
             return True
-        return False
 
     def _get(self, pid: int):
         if self._cache is not None:
@@ -258,6 +308,7 @@ class Element:
                         self._cache[pid] = self._read_live(pid)
                     else:
                         raise self._translate(exc, 'get_cached', detail=f'pid={pid}') from exc
+            self._was_readable = True
             return self._cache[pid]
         return self._read_live(pid)
 
@@ -265,11 +316,13 @@ class Element:
         """绕开缓存现问一次 provider。缓存未命中的那几项走这里。"""
         self._guard_thread()
         try:
-            return normalize(pid, live_value(self._raw, pid))
+            value = normalize(pid, live_value(self._raw, pid))
         except Exception as exc:              # noqa: BLE001
             if is_null_pointer(exc):
                 return default_for(pid)
             raise self._translate(exc, 'get_live', detail=f'pid={pid}') from exc
+        self._was_readable = True             # 读到过一次：出错归因时算「以前可达」
+        return value
 
     # ---------------------------------------------------------------- 属性
 
@@ -308,8 +361,15 @@ class Element:
 
     @property
     def rect(self) -> tuple[int, int, int, int] | None:
-        """屏幕坐标 ``(left, top, right, bottom)``。"""
-        return self._get(PROPERTY_IDS['rect'])
+        """屏幕坐标 ``(left, top, right, bottom)``，**物理像素**。
+
+        UIA 会按「调用线程的 DPI 感知级别」虚拟化坐标：不感知的进程在 125%
+        缩放下读到的是逻辑矩形（1.25 倍偏小），而 ``SetCursorPos`` 收物理像素。
+        这里读属性时临时钉 per-monitor DPI，保证读到的矩形和点下去的像素在
+        同一个空间（代价两次 P/Invoke，实测一对 2.3µs）。100% 缩放下行为不变。
+        """
+        with physical_coords():
+            return self._get(PROPERTY_IDS['rect'])
 
     @property
     def runtime_id(self) -> tuple[int, ...]:
@@ -502,12 +562,13 @@ class Element:
         「拿不到点」，按契约返回 ``None``。真接不住的情况（跨套间、
         参数错误）仍然抛翻译后的 ``UiaError``。
         """
-        try:
-            got = self._raw.GetClickablePoint()
-        except Exception as exc:              # noqa: BLE001
-            if is_null_pointer(exc) or is_no_clickable_point(exc):
-                return None
-            raise self._translate(exc, 'get_live', detail='clickable_point') from exc
+        with physical_coords():
+            try:
+                got = self._raw.GetClickablePoint()
+            except Exception as exc:              # noqa: BLE001
+                if is_null_pointer(exc) or is_no_clickable_point(exc):
+                    return None
+                raise self._translate(exc, 'get_live', detail='clickable_point') from exc
         # comtypes 的返回形状见过两种：(POINT, VARIANT_BOOL) 与裸 POINT
         bare_point = False
         if isinstance(got, tuple) and len(got) == 2 and hasattr(got[0], 'x'):
@@ -732,7 +793,59 @@ class Element:
                 return self.find_first(scope=scope, cached=False, **kwargs)
             raise self._translate(exc, op) from exc
         raw = _alive(found)
-        return None if raw is None else Element(self._runtime, raw, cached=cached)
+        if raw is None:
+            return None
+        element = Element(self._runtime, raw, cached=cached)
+        if cached:
+            # 用**手里已有的**缓存属性复核一次，零额外往返。provider 理论上按精确
+            # 条件给元素，但实测有宿主把 Name 条件的边角（前后空格、隐藏字符）处理
+            # 得不一样；把不匹配的元素交出去，上层就会去点错控件——比「没找到」
+            # 危险得多。所以复核不过一律当没找到，并留一条可查的痕迹。
+            verdict = element._cached_match(**kwargs)
+            if verdict is False:
+                self._warn_local_mismatch(kwargs)
+                return None
+        return element
+
+    def _cached_match(self, *, name=None, class_name=None, automation_id=None,
+                      control_type=None) -> bool | None:
+        """用已有缓存属性复核命中条件，**不发任何跨进程调用**。
+
+        返回 ``True`` 匹配、``False`` 明确不匹配、``None`` 无法免费判断
+        （元素没带缓存，或条件项不在缓存里 —— 例如 ``find_first(cached=False)``）。
+        """
+        cache = self._cache
+        if cache is None:
+            return None
+        checks = []
+        if name is not None:
+            checks.append((PROPERTY_IDS['name'], name))
+        if class_name is not None:
+            checks.append((PROPERTY_IDS['class_name'], class_name))
+        if automation_id is not None:
+            checks.append((PROPERTY_IDS['automation_id'], automation_id))
+        if control_type is not None:
+            checks.append((PROPERTY_IDS['control_type'], self._type_id_of(control_type)))
+        for pid, want in checks:
+            if pid not in cache:
+                return None                    # 这项没缓存，判不了，不猜
+            if cache[pid] != want:
+                return False
+        return True
+
+    def _warn_local_mismatch(self, kwargs) -> None:
+        """provider 回的元素的缓存属性与条件不符：只提醒一次，避免刷屏。"""
+        runtime = self._runtime
+        if getattr(runtime, '_mismatch_warned', False):
+            return
+        try:
+            runtime._mismatch_warned = True
+        except Exception:                     # noqa: BLE001 - 拿不到就每次提醒
+            pass
+        wanted = ', '.join(f'{k}={v!r}' for k, v in kwargs.items() if v is not None)
+        warnings.warn(f'find_first: provider 返回的元素与条件不符（{wanted}），'
+                      '已按「没找到」处理（本地复核不通过的元素不当命中用）。',
+                      RuntimeWarning, stacklevel=4)
 
     def pattern(self, pattern_id: int | str, interface=None, *, typed: bool = True):
         """取一个 Pattern，拿不到就返回 None。

@@ -23,6 +23,8 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 
+from .screen import physical_coords
+
 user32 = ctypes.WinDLL('user32', use_last_error=True)
 gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)
 
@@ -197,14 +199,17 @@ def grab(rect=None) -> Shot:
     if width <= 0 or height <= 0:
         raise ValueError(f'截图矩形无效：{rect!r}')
     def draw(dc):
-        screen_dc = user32.GetDC(None)
-        if not screen_dc:
-            raise OSError('GetDC 失败')
-        try:
-            if not gdi32.BitBlt(dc, 0, 0, width, height, screen_dc, left, top, SRCCOPY):
-                raise OSError(ctypes.get_last_error() or 0, 'BitBlt 失败')
-        finally:
-            user32.ReleaseDC(None, screen_dc)
+        # BitBlt 收物理像素；不感知 DPI 的线程在非 100% 缩放下会被虚拟化，
+        # 截出来的是逻辑区域（内容缩小）。这一段临时钉 per-monitor DPI。
+        with physical_coords():
+            screen_dc = user32.GetDC(None)
+            if not screen_dc:
+                raise OSError('GetDC 失败')
+            try:
+                if not gdi32.BitBlt(dc, 0, 0, width, height, screen_dc, left, top, SRCCOPY):
+                    raise OSError(ctypes.get_last_error() or 0, 'BitBlt 失败')
+            finally:
+                user32.ReleaseDC(None, screen_dc)
 
     bgra = _capture(width, height, draw)
     return Shot(width, height, bgra, left, top)

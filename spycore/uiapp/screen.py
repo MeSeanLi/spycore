@@ -77,3 +77,37 @@ def restore_thread_dpi_awareness(token) -> None:
         _u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(token))
     except (AttributeError, OSError):
         pass
+
+
+class physical_coords:
+    """``with physical_coords():`` —— 在这段里读/写的坐标都是**物理像素**。
+
+    为什么要有这一层：坐标在 Windows 上有两个空间。UIA 的
+    ``BoundingRectangle``、``GetWindowRect``、``GetSystemMetrics`` 都按**调用线程
+    的 DPI 感知级别**给值：不感知（UNAWARE）时被虚拟化成逻辑坐标，125% 缩放下
+    同一个窗口给 (200,160,336,608)，物理却是 (258,200,412,752)。而
+    ``SetCursorPos`` / ``BitBlt`` 收的是物理像素。两边混用，就会出现
+    「框画得准、点得偏 1.25 倍」——0.2.26 刚修完双屏的 0~3px 偏移，这是同一类
+    错法的另一个来源，只是倍数更大、只在非 100% 缩放下出现。
+
+    约定：**本库对外吐出的坐标、以及它接收的坐标，一律是物理像素。**
+    凡是会碰坐标的入口（``Element.rect``、``clickable_point``、``input.cursor_pos``、
+    ``capture.grab``、``input.pixel_color``、``quick.element_from_point``）都套这一层，
+    保证「读到的矩形」和「点下去的像素」在同一套空间里。
+
+    代价：两次 P/Invoke（实测 pin+restore 一对 2.3µs），相对于一次 UIA 属性读（~0.12ms）或一次点击
+    （~1ms）可以忽略。100% 缩放下无行为变化（不做任何换算，只是让 provider
+    别虚拟化）。
+    """
+
+    __slots__ = ('_token',)
+
+    def __enter__(self):
+        self._token = pin_thread_dpi_awareness()
+        return self
+
+    def __exit__(self, *exc_info):
+        restore_thread_dpi_awareness(self._token)
+        self._token = None
+        return False
+

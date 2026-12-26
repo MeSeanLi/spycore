@@ -340,11 +340,13 @@ def test_process_guard_silent_while_alive():
 # ---------------------------------------------------------------- E_ACCESSDENIED 语义（S-1）
 
 
-def _dead_or_denied_element(*, alive):
+def _dead_or_denied_element(*, alive, readable=None):
     """构造一个只实现「读属性就抛 E_ACCESSDENIED」的 Element 替身。
 
-    ``alive=True`` 时 ProcessId 探测能读通（真权限问题），
-    ``alive=False`` 时探测也失败（元素已不可达 → 应判失效）。
+    ``alive=True`` 时 ProcessId 探测能读通（真权限问题）；
+    ``alive=False`` 时探测也失败 —— 这时能不能判「失效」取决于 ``readable``：
+    以前读到过（默认，模拟「窗口刚关」）判失效；从来没读到过（``readable=False``，
+    模拟 UIPI 拦住的受保护进程）按权限报。见 ``Element._looks_dead``。
     """
     import types
 
@@ -380,6 +382,7 @@ def _dead_or_denied_element(*, alive):
     el._raw = Raw()
     el._cache = None
     el._subtree_cached = False
+    el._was_readable = (not alive) if readable is None else bool(readable)
     el._tid = __import__('threading').get_ident()   # 造它的就是当前线程
     return el
 

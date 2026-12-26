@@ -18,6 +18,8 @@ import ctypes
 import time
 from ctypes import wintypes
 
+from .screen import physical_coords, virtual_bounds
+
 user32 = ctypes.WinDLL('user32', use_last_error=True)
 gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)
 
@@ -123,12 +125,14 @@ def _key(vk: int = 0, scan: int = 0, flags: int = 0) -> _INPUT:
 
 
 def virtual_screen() -> tuple[int, int, int, int]:
-    """虚拟屏幕矩形 ``(left, top, width, height)`` —— 多显示器合成后的整块。"""
-    left = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
-    top = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
-    width = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN) or 1
-    height = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN) or 1
-    return left, top, width, height
+    """虚拟屏幕矩形 ``(left, top, width, height)`` —— 多显示器合成后的整块。
+
+    走 :func:`spycore.uiapp.screen.virtual_bounds`（那里临时钉 per-monitor DPI）：
+    不感知的线程在 125% 缩放下读到的是 1536 而不是 1920，那会让 ``normalize``
+    算出的绝对坐标整体偏掉。
+    """
+    left, top, right, bottom = virtual_bounds()
+    return left, top, (right - left) or 1, (bottom - top) or 1
 
 
 def normalize(x: int, y: int) -> tuple[int, int]:
@@ -195,10 +199,15 @@ class _POINT(ctypes.Structure):
 
 
 def cursor_pos() -> tuple[int, int] | None:
-    """当前光标的物理屏幕坐标；拿不到时返回 ``None``（调用方退回直接定位）。"""
+    """当前光标的物理屏幕坐标；拿不到时返回 ``None``（调用方退回直接定位）。
+
+    读的时候临时钉 per-monitor DPI —— 不感知的线程调 ``GetCursorPos`` 拿到的是
+    虚拟化逻辑坐标，会和 :attr:`Element.rect`（物理）对不上，1.25 倍差。
+    """
     point = _POINT()
-    if not user32.GetCursorPos(ctypes.byref(point)):
-        return None
+    with physical_coords():
+        if not user32.GetCursorPos(ctypes.byref(point)):
+            return None
     return point.x, point.y
 
 
@@ -417,8 +426,8 @@ def pixel_color(x: int, y: int) -> tuple[int, int, int] | None:
     ``CLR_INVALID`` —— 那个在现代 Windows 上不可靠）。要判断「这个
     控件显示成什么颜色」用它，比去读 ``BoundingRectangle`` 猜靠谱。
 
-    DPI 注意：入参是物理像素，本层全程 Per-Monitor V2 感知（``runtime`` 里设过），
-    与 ``rect`` / ``click`` 同一套坐标。
+    DPI 注意：入参是物理像素，取色时临时钉 per-monitor DPI，与 ``rect`` /
+    ``click`` 同一套坐标（100% 缩放下行为不变）。
     """
     x = int(x)
     y = int(y)
@@ -428,13 +437,14 @@ def pixel_color(x: int, y: int) -> tuple[int, int, int] | None:
     left, top, width, height = virtual_screen()
     if not (left <= x < left + width and top <= y < top + height):
         return None
-    hdc = user32.GetDC(None)
-    if not hdc:
-        return None
-    try:
-        color = gdi32.GetPixel(hdc, x, y)
-    finally:
-        user32.ReleaseDC(None, hdc)
+    with physical_coords():
+        hdc = user32.GetDC(None)
+        if not hdc:
+            return None
+        try:
+            color = gdi32.GetPixel(hdc, x, y)
+        finally:
+            user32.ReleaseDC(None, hdc)
     if color == 0xFFFFFFFF:              # CLR_INVALID
         return None
     value = int(color)

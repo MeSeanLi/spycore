@@ -133,12 +133,15 @@ def element_from_point(x: int, y: int) -> Element | None:
     这里只是库层的薄封装（屏内判定 + 转调）。
     """
     from spycore.uiapi.session import element_at_point   # 局部导入：不给 import quick 加依赖
-    from .screen import contains_point
+    from .screen import contains_point, physical_coords
 
     x, y = int(x), int(y)
     if not contains_point(x, y):
         return None
-    return element_at_point(thread_runtime(), x, y)
+    # ElementFromPoint 按调用线程的 DPI 感知级别解释 (x, y)：不感知时传入的物理像素
+    # 会被当成逻辑坐标，125% 缩放下命中的是左上 1.25 倍处那个控件。这里钉住。
+    with physical_coords():
+        return element_at_point(thread_runtime(), x, y)
 
 
 def element_from_cursor() -> Element | None:

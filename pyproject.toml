@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spycore"
-version = "0.2.27"
+version = "0.2.28"
 description = "Fast, self-managed Windows UI Automation layer for Python (direct IUIAutomation, no wrapper package)"
 readme = "pkg/README.md"
 requires-python = ">=3.10"
@@ -16,21 +16,44 @@ dependencies = [
 ]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-keywords = ["uiautomation", "windows", "accessibility", "rpa", "comtypes", "ui-automation"]
+keywords = [
+  "uiautomation", "windows", "accessibility", "rpa", "comtypes", "ui-automation",
+  "spycore", "desktop-automation", "gui-testing", "screen-scraping",
+]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
+  "Environment :: Win32 (MS Windows)",
   "Operating System :: Microsoft :: Windows",
+  "Operating System :: Microsoft :: Windows :: Windows 10",
+  "Operating System :: Microsoft :: Windows :: Windows 11",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Software Development :: Testing",
+  "Topic :: Software Development :: User Interfaces",
   "Topic :: Software Development :: Libraries :: Python Modules",
+  "Typing :: Typed",
 ]
 
-# 暂无对外文档站：留占位 URL 会让 `pip show` 点到不存在的主机，看起来像假元数据。
-# 等真有站点再补 [project.urls]，否则不如不写。
+# 仓库已经是公开的，这些 URL 现在都是真地址（以前留空是因为会让 pip show 点到
+# 不存在的主机）。Homepage 指向仓库首页是因为还没有文档站；有站点再换成站点。
+[project.urls]
+Homepage = "https://github.com/MeSeanLi/spycore"
+Repository = "https://github.com/MeSeanLi/spycore"
+Issues = "https://github.com/MeSeanLi/spycore/issues"
+Changelog = "https://github.com/MeSeanLi/spycore/blob/main/README.md#changelog"
+Source = "https://github.com/MeSeanLi/spycore/tree/main/spycore"
 
 [tool.setuptools]
 include-package-data = false
 
 [tool.setuptools.packages.find]
 include = ["spycore", "spycore.*"]
+
+# PEP 561：spycore/py.typed 要真的进轮子，否则「标了 Typed 但类型不可见」。
+[tool.setuptools.package-data]
+spycore = ["py.typed"]

@@ -16,6 +16,7 @@ $tests = @(
     'test_wait_search_nav.py', 'test_nav_props_live.py',
     'test_action_extras.py', 'test_capture_live.py',
     'test_window_entry_and_filter.py', 'test_window_entry_live.py',
+    'test_physical_coords.py', 'test_semantics_028.py', 'test_deadline_028.py',
     '__init__.py'
 )
 
@@ -23,6 +24,9 @@ $tests = @(
 
 robocopy "$src\spycore" "$dst\spycore" /MIR /NFL /NDL /NJH /NJS /XD __pycache__ | Out-Null
 Copy-Item "$src\pyproject.toml" "$dst\pyproject.toml" -Force
+# CI 工作流：发布仓库要能自己在 GitHub 上跑门禁（0.2.28 起）
+New-Item -ItemType Directory -Force -Path "$dst\.github\workflows" | Out-Null
+Copy-Item "$src\.github\workflows\tests.yml" "$dst\.github\workflows\tests.yml" -Force
 Copy-Item "$src\pkg\README.md" "$dst\README.md" -Force
 Copy-Item "$src\pkg\MIGRATION.md" "$dst\MIGRATION.md" -Force
 New-Item -ItemType Directory -Force -Path "$dst\pkg" | Out-Null

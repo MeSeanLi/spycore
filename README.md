@@ -1,5 +1,7 @@
 # spycore
 
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) [![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml) [![status](https://img.shields.io/badge/status-beta-orange.svg)](#版本)
+
 **A fast, low-overhead Windows UI Automation (UIA) layer for Python.** Talks straight to `IUIAutomation` through `comtypes` — no `uiautomation`, no `pywinauto`, no Win32 wrapper baggage. Built for tools that need the *whole* control tree quickly: desktop RPA, control inspectors, accessibility probes, test harnesses.
 
 - Whole-subtree cached build in one call (`prime_subtree`), then per-level expansion is a local `GetCachedChildren`
@@ -17,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.12`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.28`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -25,10 +27,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.12/spycore-0.2.12-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.28/spycore-0.2.28-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.12-py3-none-any.whl
+pip install spycore-0.2.28-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -409,7 +411,60 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 可以商用、改、闭源再分发；再分发时保留许可与版权声明、标注改过的文件。许可**明示授予专利许可**（第 3 条），也**不授予商标权**（第 6 条）——别用 `spycore` 当你自己产品的名字。
 
+<a id="changelog"></a>
+
 ## 版本
+
+### 0.2.28（2026-12-27）
+
+主题：把「坐标口径」「判级语义」「硬截止」「分发」四件事一次做齐，此版之后
+所有对外坐标都是物理像素。
+
+**1. 坐标口径统一：非 100% 缩放下也不再偏**
+
+以前 UIA 矩形与 `GetCursorPos` 读什么坐标，取决于**调用线程的 DPI 感知级别**：
+不感知的线程在 125% 缩放下读到逻辑矩形（1.25 倍偏小），而 `SetCursorPos` 收物理
+像素。现在 `Element.rect`、`clickable_point`、`input.cursor_pos`、`pixel_color`、
+`capture.grab`、`quick.element_from_point` 六个入口在读/写坐标时临时钉 per-monitor
+DPI，读完还原。代价实测 **2.3µs**（一次 `rect` 读约 0.12ms，占 2%）。
+
+探针：`python bench/dpi_coords.py [none|unaware|permonitor]`。96 DPI 下三种模式
+结果全等（只说明没回归）；系统缩放到 125% 再跑一次才有信号 —— Windows 没有公开
+API 改每显示器缩放，本机改不动，所以留探针而不是留结论。
+
+**2. `E_ACCESSDENIED` 不再一律判「元素没了」**
+
+关窗后 provider 回 `E_ACCESSDENIED`，真权限问题也回同一个码。以前「二次探测也
+失败就判 `UiaStale`」，会把 UIPI 拦住的受保护进程报成元素消失，调用方按失效分支
+重试就一直打转。现在的判据按证据强度排序：缓存里有 ProcessId → 直接问系统进程
+还在不在；没有 → 探针能读通就是在跑；探针也回 `E_ACCESSDENIED` → 看**这个元素
+以前读到过没有**（读到过 = 刚关窗，判失效；从来没读到 = 按权限报）。
+
+**3. `find_first(cached=True)` 会用缓存复核命中条件**
+
+provider 有把 Name 条件处理得不一样的宿主。复核只用**已经在手里的**缓存属性，
+零额外往返；不符就按「没找到」返回 `None` 并给一条 `RuntimeWarning` —— 把不匹配
+的元素交出去，上层就会去点错控件，那比「没找到」危险。
+
+**4. `wait.run_with_deadline()`：调用方视角的硬截止**
+
+`wait_until` 的 `timeout` 是**软**预算，只控制「我什么时候不再等」。实测同一台
+机器 426 节点整树搜索 1.235s，预算 0.05s 的硬截止在 **0.052s** 返回。代价写在
+docstring 里：后台那次 COM 调用不可取消；`call` 必须自带 `thread_runtime()`，
+不能闭包捕获调用方的 `Element`；动作类不要用它包。
+
+**5. 分发：CI + `py.typed` + 完整元数据**
+
+- `.github/workflows/tests.yml` 已写好（Windows runner 上跑 pyflakes、pytest
+  3.11/3.13 排除需靶窗的 `*_live.py`、`build` + `twine check` 并断言轮子里有
+  `py.typed` 与 `LICENSE`），但**还没推到仓库**：GitHub 拒绝 `.github/workflows/**`
+  的推送，除非令牌带 `workflow` 作用域，手上的经典 PAT 只有 `repo`。换令牌后
+  跑一次同步+推送即生效，届时 README 顶部再挂 CI 徽章。
+- `spycore/py.typed`（PEP 561），`[tool.setuptools.package-data]` 确保它进轮子
+- `[project.urls]` 补 Homepage / Repository / Issues / Changelog，classifiers 补
+  Windows 10/11、Python 3.10–3.13、`Typing :: Typed`、`Topic :: User Interfaces`
+- **PyPI 仍未上传**：手上只有 GitHub 令牌，没有 PyPI 账号/token。流程已备好
+  （`python -m build --wheel` → `twine check` → `twine upload`），拿到 token 即发。
 
 ### 0.2.27（2026-12-27）
 

@@ -1,0 +1,56 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: pyflakes
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --upgrade pip pyflakes
+      - run: python -m pyflakes spycore
+
+  tests:
+    name: pytest (${{ matrix.python }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13']
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install comtypes psutil pytest
+      # 排除 *_live.py：那几个文件要求桌面上开着特定靶窗（spycore-action-target 等），
+      # 在 CI 的无头会话里没有，属于环境依赖而不是回归信号。本地全量仍然包含它们。
+      - run: python -m pytest tests -q --ignore-glob="*_live.py" -p no:cacheprovider
+
+  package:
+    name: build wheel
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --upgrade pip build twine
+      - run: python -m build --wheel
+      # 元数据要能被 PyPI 接受；py.typed 与 LICENSE 必须真的进轮子。
+      - run: python -m twine check dist/*
+      - shell: pwsh
+        run: |
+          python -c "import zipfile,glob;z=zipfile.ZipFile(glob.glob('dist/*.whl')[0]);names=z.namelist();print(len(names),'files');assert any(n.endswith('spycore/py.typed') for n in names), names;assert any('LICENSE' in n for n in names), names"

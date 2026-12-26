@@ -72,6 +72,67 @@ def wait_until(predicate, timeout: float = 5.0, interval: float = 0.05, *,
         sleep(min(_pause(interval, polls), left))
 
 
+def run_with_deadline(call, timeout: float = 5.0, *, what: str = '调用',
+                      clock=time.monotonic):
+    """在守护线程里执行 ``call()``，到点就抛 :class:`UiaTimeout` —— **硬**截止。
+
+    为什么需要它：``wait_until`` 的 ``timeout`` 是**软**预算，它只控制「我什么时候
+    不再等」，控制不了「已经发出去的那次调用什么时候返回」。实测同一台机器：
+    预算 0.6 s 的整树搜索真正返回用了 1.063 s；某项 0.8 s 预算跑了 6.029 s
+    （provider 在目标端排队）。这类调用挂在 UI 线程上，界面就是卡住的。
+
+    这条路径把 ``call`` 放进一个 daemon 线程，调用方只用
+    ``threading.Event.wait(timeout)`` 等；到点立刻抛 ``UiaTimeout`` 返回给上层。
+
+    代价与边界（务必知道）：
+
+    - 后台那次 COM 调用**不会被取消**，它自己跑完就结束；daemon 线程不会拦进程退出。
+    - COM 对象有 apartment 约束：``call`` 里拿到的 ``Runtime`` 必须在**它自己的线程**
+      里构造（``with thread_runtime() as rt: ...``），不能闭包捕获调用方线程的
+      ``Element`` —— 那是跨 apartment 使用，会抛 ``UiaWrongThread`` 或直接崩。
+    - 因此它适合**重来一次也无副作用**的读操作（等窗口出现、取整树、读一批属性）；
+      动作类（已经点下去了）不要用它包，超时返回时点击仍在后台发生。
+
+    用法::
+
+        from spycore.uiapp.runtime import thread_runtime
+        from spycore.uiapp.wait import run_with_deadline
+
+        def grab_tree():
+            with thread_runtime() as rt:
+                return rt.root().children()
+
+        kids = run_with_deadline(grab_tree, 1.0, what='取整树')
+    """
+    import threading
+
+    box: dict = {}
+    done = threading.Event()
+
+    def target():
+        try:
+            box['value'] = call()
+        except BaseException as exc:          # noqa: BLE001 - 原样带回调用方线程
+            box['error'] = exc
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=target, name='spycore-deadline', daemon=True)
+    budget = max(0.0, float(timeout))
+    start = clock()
+    worker.start()
+    if not done.wait(budget):
+        error = UiaTimeout(f'{what}超过硬截止：{budget:g}s 内没返回，'
+                           f'已放后台继续跑（不可取消）', op='deadline')
+        error.elapsed = clock() - start
+        error.budget = budget
+        error.hard = True
+        raise error
+    if 'error' in box:
+        raise box['error']
+    return box.get('value')
+
+
 def _pause(interval: float, polls: int) -> float:
     """这一次该睡多久。紧凑模式到 50 次开始退避，避免长等待时空转。"""
     interval = float(interval)
