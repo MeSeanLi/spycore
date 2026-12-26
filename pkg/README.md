@@ -66,8 +66,8 @@ with com_apartment():                      # 建 COM 套间，退出自动还原
 | 读属性 | `el.name / rect / automation_id / class_name / control_type / is_enabled / is_offscreen / runtime_id`，或底层 `props.live_value(raw, pid)` |
 | 判两个元素是不是同一个 | `el.same(other)`（走 `CompareElements`，不比 RuntimeId；`other=None` 直接 `False`；任一方已失效抛 `UiaStale`，不返回 `False`——0.2.15 起异常统一翻译，不再漏裸 `COMError`） |
 | 拿「能点的那一点」 | `el.clickable_point()` → `(x, y)`；provider 说「没有可点位置」时返回 `None`，**不返回 `(0, 0)`**（含 comtypes 把失败摊成裸 `POINT(0,0)` 的那种形状，0.2.15 起也按拿不到处理） |
-| 从坐标/句柄/焦点拿元素 | `quick.element_from_point(x, y)`、`quick.element_from_handle(hwnd)`、`quick.element_from_cursor()`、`quick.focused_element()` —— 返回**活的** `Element`，契约同 `root_element()`：必须在本线程 COM 上下文里用；**句柄/焦点拿不到时返回 `None`**，不抛（判据 `errors.is_element_gone`：`0x80040201` 元素不可用、`0x80070490` 句柄无效、`0x800706BA`/`0x80010108` 目标已退出）；权限（`0x80070005`）与参数错（`0x80070057`）照抛翻译后的 `UiaError` |
-| 按标题拿窗口元素 | `quick.window('资源监视器')` → 活 `Element`，没有返回 `None`。一次 `FindFirst(Children)`（本机 10.6 ms；找不到时 53 ms 走满遍历）——别为了拿窗口用 `top_level()` 枚举整个桌面（870 ms） |
+| 从坐标/句柄/焦点拿元素 | `quick.element_from_point(x, y)`、`quick.element_from_handle(hwnd)`、`quick.element_from_cursor()`、`quick.focused_element()` —— 返回**活的** `Element`，契约同 `root_element()`：必须在本线程 COM 上下文里用；**句柄/焦点拿不到时返回 `None`**，不抛（判据 `errors.is_element_gone`：`0x80040201` 元素不可用、`0x80070490` 句柄无效、`0x800706BA`/`0x80010108` 目标已退出）；权限（`0x80070005`）与参数错（`0x80070057`）照抛翻译后的 `UiaError`。注意 `0x80040201` 才是 `UiaStale`，`0x80040202` 是 `UiaError`——见 `clickable_point` 那行 |
+| 按标题拿窗口元素 | `quick.window('资源监视器')` → 活 `Element`，没有返回 `None`。一次 `FindFirst(Children)`（作者机 10.6 ms、复核机 27.4 ms；找不到时走满遍历更慢）——别为了拿窗口用 `top_level()` 枚举整个桌面（870 ms）。**失效/找不到回 `None`，权限与参数错照抛** |
 | 只要数据不要对象（任意线程） | `quick.peek_at_point(x, y)`、`quick.peek_at_cursor()` —— 自带 `com_apartment()`，返回 `{type,name,aid,class_name,runtime_id}`，失败 `None`、绝不抛 |
 | 元素压成纯数据 | `quick.identify(el)` → 上面那个 dict（`top_level()` / `find_top_window()` 内部也复用它） |
 | 读文本 | `el.text()`（Text 正文 → Value → Name）、`el.document_text()`（只要 Text 正文，没有就抛 `UiaPatternUnsupported`） |
@@ -84,7 +84,7 @@ with com_apartment():                      # 建 COM 套间，退出自动还原
 | `element` | `Element` 本体：属性、children/find、pattern、text、prime_subtree |
 | `quick` | COM 套间、桌面根、顶层窗口名册、`window(title)`（按标题拿活元素）、`warmup()` |
 | `actions` | 动作分派（`apply`/`can_apply`）+ 现成动作常量 + `SetValue/Select/Toggle/Expand` 成品函数 |
-| `locator` | 定位计划：`parse([('WindowControl', {'Name': 'x'}), ('Edit', {'searchDepth': 99})])` → `find_one/find_all/walk/diagnose`，参数名用老包风格驼峰（`Name`/`SubName`/`RegexName`/`foundIndex`/`Depth`/`searchDepth`） |
+| `locator` | 定位计划：`parse([('WindowControl', {'Name': 'x'}), ('Edit', {'searchDepth': 99})])` → `find_one/find_all/walk/diagnose`，参数名用老包风格驼峰（`Name`/`SubName`/`RegexName`/`foundIndex`/`Depth`/`searchDepth`）。`searchDepth=N` 是**半径**（1..N 层，先序），`0`/省略/`>=UNBOUNDED` 视为不限；**`find_one` 按 `foundIndex` 取第 N 个（收够即停），`find_all` 收深度窗口内全部（`foundIndex` 不参与早停）**，这条分工 0.2.16 才补齐（以前限深 `find_all` 只回 1 条） |
 | `wait` | `wait_until / wait_exists / wait_gone`，等不到抛 `UiaTimeout` |
 | `window` | 窗口级动作：`foreground / show / minimize / maximize / rect / title / close / hwnd_of` |
 | `input` | 坐标与按键注入：`click / click_center / move_to / send_text / send_keys / send_vk`，`normalize(x, y)` 做 DPI 归一 |
@@ -361,6 +361,38 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 可以商用、改、闭源再分发；再分发时保留许可与版权声明、标注改过的文件。许可**明示授予专利许可**（第 3 条），也**不授予商标权**（第 6 条）——别用 `spycore` 当你自己产品的名字。
 
 ## 版本
+
+### 0.2.17（2026-12-26）
+
+按第三方（WorkBuddy，对 **0.2.15 轮子**另建干净 venv、自写 Win32 靶窗与探针，
+明确未复用本院基线）的 3 条复核建议逐条处理。那份报告的分级是
+**阻断 0 / 严重 0 / 建议 3**，四项重点（`is_element_gone` 矩阵、`same()` 失效、
+`clickable_point` 形状、`quick.window` 身份）全部通过，5 项防退化回归无退化，
+wheel 30 文件与 commit 逐字节一致。
+
+- **修（契约冲突，建议-①）**：`Runtime.compare_elements` 原来把
+  `NULL COM pointer access` 捕成 `return False`，与 `Element.same()`「失效抛
+  `UiaStale`、不许回 `False`」的契约打架——provider 用 NULL 表达失效时，调用方会
+  以为「元素换了」而去重定位错误的层。现在这一条按失效抛
+  `UiaStale(op='compare_elements')`；Python 层传 `None` 仍回 `False`（那是真的
+  「不是同一个」），其余错误照旧原样上抛由 `Element.same` 统一翻译。
+- **修（防御缺口，建议-③）**：`quick.window()` 原来 `except Exception: return None`，
+  权限不足（`0x80070005`）也会被吞成「没有这个窗口」，上层永远查不出为什么找不到。
+  现在只对「找不到 / 元素已失效（`UiaStale` 一族、NULL 指针）」回 `None`，
+  权限与参数错抛翻译后的 `UiaAccessDenied` / `UiaError`（`op='quick.window'`），
+  与 `element_from_handle` / `focused_element` 的取舍完全一致。
+- **文档（归因口径，建议-②）**：明确 HRESULT 分工——`0x80040201`
+  `UIA_E_ELEMENTNOTAVAILABLE` → `UiaStale`；`0x80040202` `UIA_E_NOCLICKABLEPOINT`
+  → `UiaError`。两者在 `clickable_point()` 上都回 `None`（判据
+  `errors.is_no_clickable_point`），但在 `rect` / `name` 等属性路径上照抛，不吞。
+  另把 `quick.window` 的「9.7 ms」标成**作者机空载口径**：复核机同条件
+  `quick.window` 27.4 / 27.8 ms、`find_top_window` 46.9 / 48.3 ms（约 1.7×，
+  差距来自后者多做 `identify()` 的 5 次属性读），绝对值随桌面窗口数与 provider 封送开销走。
+
+门禁：`pytest tests` **1264 passed / 29 skipped / 323 subtests**（新增 12 条：
+`compare_elements` 的 NULL→`UiaStale`、`None`→`False`、其余原样上抛、
+`same()` 走通；`quick.window` 的找不到/NULL/`UiaStale`→`None` 与
+权限/参数错照抛）、`pyflakes` 干净、`bench/api_tour.py` FAIL 0。
 
 ### 0.2.16（2026-12-26）
 

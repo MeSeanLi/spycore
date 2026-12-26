@@ -231,19 +231,28 @@ def window(title: str, *, cached: bool = False) -> Element | None:
     和 :func:`find_top_window` 的分工：那个返回 ``dict``（``identify`` 的五个字段），
     适合「判在不在 / 打日志」；要从这个窗口往下搜控件，需要的是**活元素**，用这个。
 
-    只发一次 ``FindFirst(Children)``（本机实测 9.7 ms）。别用 :func:`top_level`
+    只发一次 ``FindFirst(Children)``（作者机空载 9.7 ms；别的机器 27~28 ms 属正常，
+    耗时随桌面窗口数与 provider 封送开销走）。别用 :func:`top_level`
     枚举整个桌面来找窗口——那一步实测 870 ms，慢 90 倍。
 
     精确同名匹配；子串/前缀要自己枚举判断。需在当前线程 COM 上下文里用
     （与其它返回 ``Element`` 的入口一致）。
+
+    「找不到」回 ``None``；元素已失效（``UiaStale`` 一族）也回 ``None``——
+    对调用方来说这就是「现在没有这个窗口」。**权限不足、参数错照样抛**
+    （``UiaAccessDenied`` / ``UiaError``）：那些是故障，吞成「没有」会让上层
+    永远查不出为什么找不到（外部复核 0.2.15 报告建议-③）。
     """
+    from .errors import UiaStale, classify, is_element_gone, is_null_pointer
     from .runtime import SCOPE_CHILDREN
 
     try:
         return root_element().find_first(scope=SCOPE_CHILDREN, cached=cached,
                                          name=title)
-    except Exception:                         # noqa: BLE001  探不到就当没有
-        return None
+    except Exception as exc:                  # noqa: BLE001  分类后决定吞还是抛
+        if isinstance(exc, UiaStale) or is_element_gone(exc) or is_null_pointer(exc):
+            return None
+        raise classify(exc, op='quick.window') from exc
 
 
 def top_level() -> list[dict]:

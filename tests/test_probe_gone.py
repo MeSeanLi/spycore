@@ -12,6 +12,7 @@ from spycore.uiapp import quick
 from spycore.uiapp.element import Element
 from spycore.uiapp.errors import (UiaAccessDenied, UiaError, UiaStale,
                                  is_element_gone, is_null_pointer)
+from spycore.uiapp.runtime import Runtime
 
 
 class Hresult(Exception):
@@ -198,3 +199,105 @@ def test_clickable_point_ok_false_is_none():
 
 def test_clickable_point_ok_true_passes_through():
     assert _clickable((Point(528, 296), 1)) == (528, 296)
+
+
+# --- Runtime.compare_elements 的 NULL 分支（WB 对 0.2.15 建议-①）-------------
+
+
+class CmpUia:
+    def __init__(self, ret=None, exc=None) -> None:
+        self.ret, self.exc = ret, exc
+
+    def CompareElements(self, a, b):            # noqa: N802
+        if self.exc is not None:
+            raise self.exc
+        return self.ret
+
+
+def _rt(uia) -> Runtime:
+    """绕过 bind()，只塞一个假 IUIAutomation。"""
+    rt = Runtime.__new__(Runtime)
+    rt._uia = uia
+    return rt
+
+
+def test_compare_elements_null_pointer_is_stale():
+    """provider 的指针空了 = 有一方失效，不许回 False 让调用方以为「换了」。"""
+    rt = _rt(CmpUia(exc=ValueError('NULL COM pointer access')))
+    with pytest.raises(UiaStale) as info:
+        rt.compare_elements(object(), object())
+    assert 'compare_elements' in str(info.value)
+
+
+def test_compare_elements_python_none_is_false():
+    """Python 层传 None 仍然是 False：那是真的「不是同一个」。"""
+    rt = _rt(CmpUia(ret=True))
+    assert rt.compare_elements(None, object()) is False
+    assert rt.compare_elements(object(), None) is False
+
+
+def test_compare_elements_does_not_translate_other_errors():
+    """Runtime 层只管 NULL 这一条，其余原样上抛，由 Element.same 统一翻译。"""
+    rt = _rt(CmpUia(exc=Hresult(0x80070005)))
+    with pytest.raises(Hresult):
+        rt.compare_elements(object(), object())
+
+
+def test_compare_elements_true_from_provider():
+    assert _rt(CmpUia(ret=1)).compare_elements(object(), object()) is True
+
+
+def test_same_null_pointer_becomes_stale():
+    el = Element(_rt(CmpUia(exc=ValueError('NULL COM pointer access'))), object())
+    with pytest.raises(UiaStale):
+        el.same(Peer(object()))
+
+
+# --- quick.window 的异常取舍（WB 对 0.2.15 建议-③）------------------------
+
+
+class WinRoot:
+    def __init__(self, ret=None, exc=None) -> None:
+        self.ret, self.exc = ret, exc
+
+    def find_first(self, **kwargs):
+        if self.exc is not None:
+            raise self.exc
+        return self.ret
+
+
+def _win(monkeypatch, root: WinRoot) -> None:
+    monkeypatch.setattr(quick, 'root_element', lambda: root)
+
+
+def test_window_missing_returns_none(monkeypatch):
+    _win(monkeypatch, WinRoot(ret=None))
+    assert quick.window('没有这个窗口') is None
+
+
+def test_window_null_pointer_returns_none(monkeypatch):
+    _win(monkeypatch, WinRoot(exc=ValueError('NULL COM pointer access')))
+    assert quick.window('x') is None
+
+
+def test_window_stale_returns_none(monkeypatch):
+    _win(monkeypatch, WinRoot(exc=UiaStale('已失效', op='find_first')))
+    assert quick.window('x') is None
+
+
+@pytest.mark.parametrize('code, kind', [(0x80070005, UiaAccessDenied),
+                                        (0x80070057, UiaError),
+                                        (0x80004005, UiaError)])
+def test_window_other_errors_raise(monkeypatch, code, kind):
+    """权限/参数错是故障，不许吞成「没有这个窗口」。"""
+    _win(monkeypatch, WinRoot(exc=Hresult(code)))
+    with pytest.raises(kind) as info:
+        quick.window('x')
+    assert 'quick.window' in str(info.value)
+    assert f'0x{code & 0xFFFFFFFF:08X}' in str(info.value)
+
+
+def test_window_returns_element_when_found(monkeypatch):
+    sentinel = object()
+    _win(monkeypatch, WinRoot(ret=sentinel))
+    assert quick.window('有') is sentinel

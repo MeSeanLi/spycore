@@ -25,6 +25,15 @@ r"""同进程交替 A/B：把老包和 spycore 装进同一个解释器，逐次
 采样 `--iters` 次，取每轮中位，再取轮中位的中位。交替是为了让机器漂移同时落在两边，
 取中位是为了不让个别 GC/重绘尖峰主导结论。
 
+覆盖范围
+--------
+两档，都是「同一件事」的严格对等：
+
+* **探针类**：`from_point` / `focused` / `clickable` / `same`（0.2.13 起）。
+* **常用读取类**（0.2.17 起加）：`children` / `rect` / `name` / `control_type`，
+  以及 `find_first_name`（按名字找第一个后代）与 `find_all_name`（按名字找全部后代）。
+  后两项要求靶窗里能探到一个非空名字，探不到就跳过并在结果里标 `skipped`。
+
 用法
 ----
     # 默认靶窗「资源监视器」，6 轮 × 30 次
@@ -105,7 +114,7 @@ def compare(name, fn_new, fn_old, iters, rounds):
     ole = statistics.median(x[1] for x in per_round)
     drift = max(abs(a - b) for a, b in per_round) / max(new, ole) * 100.0
     print(
-        f'{name:12s} new {new:7.4f} ms | old {ole:7.4f} ms | new/old {new / ole:5.2f}x'
+        f'{name:15s} new {new:7.4f} ms | old {ole:7.4f} ms | new/old {new / ole:5.2f}x'
         f' | 轮间最大漂移 {drift:4.1f}%'
     )
     return {
@@ -160,7 +169,43 @@ def main(argv=None):
                 lambda: new_win.same(new_twin),
                 lambda: old.ControlsAreSame(old_win, old_win),
             ),
+            # --- 常用读取类（0.2.17 起）---
+            'children': (
+                lambda: new_win.children(cached=True),
+                lambda: old_win.GetChildren(),
+            ),
+            'rect': (
+                lambda: new_win.rect,
+                lambda: old_win.BoundingRectangle,
+            ),
+            'name': (
+                lambda: new_win.name,
+                lambda: old_win.Name,
+            ),
+            'control_type': (
+                lambda: new_win.control_type,
+                lambda: old_win.ControlType,
+            ),
         }
+
+        # 按名字找：先探一个真名字（探不到就跳过这两项，不编）
+        probe = ''
+        try:
+            for kid in new_win.children(cached=False):
+                if (kid.name or '').strip():
+                    probe = kid.name
+                    break
+        except Exception:                     # noqa: BLE001  探不到就当没有
+            probe = ''
+        if probe:
+            table['find_first_name'] = (
+                lambda: new_win.find_first(name=probe),
+                lambda: old_win.Control(Name=probe),
+            )
+            table['find_all_name'] = (
+                lambda: new_win.find_all(scope=4, cached=False, name=probe),
+                lambda: old_win.FindAll(0, 0xFFFFFFFF, Name=probe),
+            )
         only = {s.strip() for s in args.only.split(',') if s.strip()}
         picked = [k for k in table if not only or k in only]
 
@@ -173,7 +218,12 @@ def main(argv=None):
             'rounds': args.rounds,
             'scenario': {},
         }
+        result['probe_name'] = probe
         for name in picked:
+            if name not in table:
+                print(f'{name:14s} skipped（靶窗里探不到用于该场景的名字）')
+                result['scenario'][name] = {'skipped': '靶窗里探不到非空名字'}
+                continue
             fn_new, fn_old = table[name]
             result['scenario'][name] = compare(name, fn_new, fn_old, args.iters, args.rounds)
 

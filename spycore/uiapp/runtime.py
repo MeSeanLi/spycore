@@ -170,16 +170,25 @@ class Runtime:
 
         交给 ``CompareElements`` 而不是比 RuntimeId：跨进程回来的两份代理
         量，RuntimeId 相等不等于同一元素（元素可能已被重建），否则会把
-        「换了身的同一个位置」误判成命中。NULL 指针先挡掉再进 COM。
+        「换了身的同一个位置」误判成命中。
+
+        Python 层传 ``None`` 回 ``False``（那是调用方问「这个是不是那个」，答案确实否）。
+        但 COM 抛 ``NULL COM pointer access`` 是另一件事：provider 手上某个指针已经
+        空了，说明其中一方**已经失效**，这时回 ``False`` 会让调用方以为「元素换了」，
+        实际是「元素没了」，两种处置完全不同。所以按失效抛 ``UiaStale``
+        （与 :meth:`Element.same` 的契约一致，外部复核 0.2.15 报告建议-①）。
         """
         if a is None or b is None:
             return False
-        from .errors import is_null_pointer     # 局部导入，避免包内循环
+        from .errors import UiaStale, is_null_pointer     # 局部导入，避免包内循环
         try:
             return bool(self.uia.CompareElements(a, b))
         except Exception as exc:                # noqa: BLE001
             if is_null_pointer(exc):
-                return False
+                raise UiaStale(
+                    '有一方指针已空，元素已失效，无法比较',
+                    op='compare_elements',
+                ) from exc
             raise
 
     # ---------------------------------------------------------------- 释放
