@@ -457,6 +457,98 @@ def _build_event(sub: 'Subscription', runtime, event_id, sender, data=None) -> E
     return Event(event_id, event_name_of(event_id), snapshot, data, element=element)
 
 
+class PendingSubscription:
+    """一次**还没注册完**的订阅。由 :meth:`EventBus.listen_nowait` 立刻返回。
+
+    存在的理由：注册要现造 comtypes 事件接口、还要往 provider 上挂 handler，机器忙时
+    实测到过 **240 s**（0.2.33 同机实测）。``listen`` 是同步的，这 240 s 会把调用线程
+    一起冻住；``listen_nowait`` 只把活排给事件线程就返回，调用方可以先干别的，
+    要用的时候再 ``wait()``：
+
+    >>> pending = bus.listen_nowait('FocusChanged')      # doctest: +SKIP
+    >>> do_something_else()                              # 这期间注册在后台进行
+    >>> sub = pending.wait(timeout=300)                  # 真要用再等
+
+    ``wait()`` 拿到的是同一个 :class:`Subscription`，之后用法完全一样。
+    注册失败会原样抛（消息里带「注册 N 秒未返回」的归因），不会静默吞掉。
+    """
+
+    def __init__(self, bus: 'EventBus', sub: Subscription, future,
+                 timeout_hint: float) -> None:
+        self._bus = bus
+        self._sub = sub
+        self._future = future
+        self._timeout_hint = timeout_hint
+        self._ready = False
+        self._error: BaseException | None = None
+        self._cancel_requested = False
+
+    # ------------------------------------------------------------------ 状态
+    @property
+    def done(self) -> bool:
+        """注册是否已经有结论（成功或失败）。"""
+        return self._ready or self._error is not None or self._future.done()
+
+    @property
+    def subscription(self) -> Subscription | None:
+        """注册完成后拿到订阅；还没完成时回 ``None``（不抛）。"""
+        return self._sub if self._ready else None
+
+    # ------------------------------------------------------------------ 等待
+    def wait(self, timeout: float | None = None) -> Subscription:
+        """等注册完成并返回 :class:`Subscription`。
+
+        ``timeout`` 为 ``None`` 时用建总线时的 ``ready_timeout``（默认 30 s）。
+        超时抛 :class:`UiaError`，原始异常原样抛。
+        """
+        if self._ready:
+            return self._sub
+        if self._error is not None:
+            raise self._error
+        limit = self._timeout_hint if timeout is None else timeout
+        try:
+            raw_target, scope_used = self._future.result(limit)
+        except TimeoutError as exc:
+            self._sub._closed = True
+            err = UiaError(
+                f'事件注册 {limit:g}s 未返回（listen_nowait 的等待上限）。机器忙时注册会很久'
+                f'（0.2.33 真机实测到 240 s），调大 wait(timeout=) 或改用'
+                f' listen(timeout=) 同步等；注册本身还在事件线程上继续，'
+                f'想放弃就 cancel()',
+                op='events')
+            self._error = err
+            raise err from exc
+        except BaseException as exc:               # noqa: BLE001 - 原样转交
+            self._sub._closed = True
+            self._error = exc
+            raise
+        self._sub._raw_target = raw_target
+        self._sub._scope = scope_used
+        self._ready = True
+        if self._cancel_requested:
+            # 注册和 cancel 都排在事件线程的同一条队列上，FIFO 保证这条一定能注销掉
+            self._bus._unlisten(self._sub)
+        return self._sub
+
+    def cancel(self, timeout: float | None = None) -> bool:
+        """放弃这次订阅：注册还没跑完也能取消（注销排在同一队列后面，FIFO 保证顺序）。"""
+        self._cancel_requested = True
+        self._sub._closed = True
+        if self._ready:
+            return self._bus._unlisten(self._sub, timeout=5.0 if timeout is None else timeout)
+        return True
+
+    def __enter__(self) -> Subscription:
+        return self.wait()
+
+    def __exit__(self, *exc_info) -> None:
+        self.cancel()
+
+    def __repr__(self) -> str:
+        state = 'ready' if self._ready else ('error' if self._error else 'pending')
+        return f'PendingSubscription({self._sub.name!r}, {state})'
+
+
 class EventBus:
     """一条事件线程 + 若干订阅。默认懒启动，``close()`` 收摊。
 
@@ -538,6 +630,15 @@ class EventBus:
             kernel32.SetEvent(self._wake)
         return future.result(timeout)
 
+    def _dispatch(self, fn):
+        """把活排给事件线程，**不等**结果，只回一个 future。"""
+        from concurrent.futures import Future
+        future: Future = Future()
+        self._ops.put((fn, future))
+        if self._wake:
+            kernel32.SetEvent(self._wake)
+        return future
+
     # ------------------------------------------------------------------ 订阅
     @property
     def alive(self) -> bool:
@@ -562,20 +663,12 @@ class EventBus:
         时长。默认 30 s：正常注册 6~12 ms，但进程里第一次注册要现场生成 comtypes
         类型库、机器被别的重活抢满时会到秒级（真机冒烟见过 >10 s），原来 10 s
         的默认值会把这种冷启动误报成「事件线程挂了」。
+
+        不想让注册冻住调用线程就用 :meth:`listen_nowait`（0.2.34 新增）。
         """
-        if not self.alive:
-            raise UiaError('事件线程已退出，不能再订阅', op='events')
-        event_id = event_id_of(event)
-        name = event_name_of(event_id)
-        kind = _SPECIAL_KIND.get(name, KIND_AUTOMATION)
-        if kind == KIND_FOCUS and target is not None:
-            raise UiaError('FocusChanged 是全局事件（UIA 只有桌面级入口），target 必须为 None',
-                           op='events')
-        spec = _target_spec(target)
-        scope_value = _scope_value(scope)
-        sub = Subscription(event_id, name, callback=callback, maxsize=maxsize,
-                           bus=self, kind=kind)
-        sub._properties = _property_ids(properties) if kind == KIND_PROPERTY else None
+        sub, spec, kind, scope_value = self._prepare(
+            event, target, scope=scope, callback=callback,
+            properties=properties, maxsize=maxsize)
 
         def register():
             return _register(self, sub, spec, kind, scope_value)
@@ -596,6 +689,44 @@ class EventBus:
         sub._raw_target = raw_target
         sub._scope = scope_used
         return sub
+
+    def listen_nowait(self, event='FocusChanged', target=None, *, scope=None, callback=None,
+                      properties=None, maxsize: int = 0,
+                      timeout: float | None = None) -> PendingSubscription:
+        """订阅但**不等注册完成**，立刻返回 :class:`PendingSubscription`（0.2.34 新增）。
+
+        参数与 :meth:`listen` 完全一样；区别只有一个：注册跑在事件线程上，调用线程
+        不被冻住。机器忙时注册实测到过 240 s，那时同步 ``listen`` 会把你的线程一起
+        挂住，这个不会。
+
+        ``timeout`` 只是记在返回对象里、给 ``wait()`` 当默认上限用，**本方法不会等**。
+        """
+        sub, spec, kind, scope_value = self._prepare(
+            event, target, scope=scope, callback=callback,
+            properties=properties, maxsize=maxsize)
+
+        def register():
+            return _register(self, sub, spec, kind, scope_value)
+
+        future = self._dispatch(register)
+        hint = 30.0 if timeout is None else timeout
+        return PendingSubscription(self, sub, future, hint)
+
+    def _prepare(self, event, target, *, scope, callback, properties, maxsize):
+        if not self.alive:
+            raise UiaError('事件线程已退出，不能再订阅', op='events')
+        event_id = event_id_of(event)
+        name = event_name_of(event_id)
+        kind = _SPECIAL_KIND.get(name, KIND_AUTOMATION)
+        if kind == KIND_FOCUS and target is not None:
+            raise UiaError('FocusChanged 是全局事件（UIA 只有桌面级入口），target 必须为 None',
+                           op='events')
+        spec = _target_spec(target)
+        scope_value = _scope_value(scope)
+        sub = Subscription(event_id, name, callback=callback, maxsize=maxsize,
+                           bus=self, kind=kind)
+        sub._properties = _property_ids(properties) if kind == KIND_PROPERTY else None
+        return sub, spec, kind, scope_value
 
     def _unlisten(self, sub: Subscription, *, timeout: float = 5.0) -> bool:
         def drop():
@@ -848,7 +979,7 @@ def wait_for(event, target=None, *, timeout: float = 5.0, scope=None, callback=N
 
 
 __all__ = [
-    'ALIASES', 'EVENT_IDS', 'EVENT_NAMES', 'Event', 'EventBus', 'SCOPES',
-    'STRUCTURE_CHANGES', 'Subscription', 'event_id_of', 'event_name_of', 'prewarm',
-    'wait_for',
+    'ALIASES', 'EVENT_IDS', 'EVENT_NAMES', 'Event', 'EventBus', 'PendingSubscription',
+    'SCOPES', 'STRUCTURE_CHANGES', 'Subscription', 'event_id_of', 'event_name_of',
+    'prewarm', 'wait_for',
 ]

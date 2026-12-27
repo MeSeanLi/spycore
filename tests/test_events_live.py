@@ -194,6 +194,46 @@ class FocusEventTest(unittest.TestCase):
         finally:
             sub.close()
 
+    # ---------------------------------------------------- 0.2.34：异步注册
+    def test_listen_nowait_returns_immediately(self):
+        started = time.monotonic()
+        pending = self.bus.listen_nowait('FocusChanged')
+        spent_ms = (time.monotonic() - started) * 1000
+        try:
+            # 本机注册实测可到 240 s，所以这里只验「没等」：真等的话这条必然被拖住
+            self.assertLess(spent_ms, 100.0, f'listen_nowait 把调用线程等了 {spent_ms:.0f} ms')
+            self.assertIsNone(pending.subscription, '还没 wait 就先给了订阅？')
+            sub = pending.wait(timeout=_REGISTER_TIMEOUT)
+            self.assertIs(pending.subscription, sub, 'wait 前后不是同一个订阅')
+            self.assertTrue(pending.done)
+            self.assertIsNotNone(self._await(sub), '注册完成后 5s 内没收到焦点事件')
+        finally:
+            pending.cancel()
+
+    def test_listen_nowait_and_sync_both_receive(self):
+        """同一总线上同步订阅 + 异步订阅并存，互不干扰。"""
+        sync_sub = self.bus.listen('FocusChanged', timeout=_REGISTER_TIMEOUT)
+        pending = self.bus.listen_nowait('FocusChanged')
+        try:
+            async_sub = pending.wait(timeout=_REGISTER_TIMEOUT)
+            self.assertIsNotNone(self._await(sync_sub), '同步订阅没收到')
+            self.assertIsNotNone(self._await(async_sub), '异步订阅没收到')
+        finally:
+            pending.cancel()
+            sync_sub.close()
+
+    def test_listen_nowait_cancel_before_ready(self):
+        """注册还在路上就放弃：不抛、不留下未注销的 handler。"""
+        pending = self.bus.listen_nowait('FocusChanged')
+        self.assertTrue(pending.cancel())
+        sub = pending.wait(timeout=_REGISTER_TIMEOUT)
+        self.assertTrue(sub.closed, 'cancel 之后 wait 回来的订阅应当已关闭')
+
+    def test_listen_nowait_bad_args_raise_immediately(self):
+        """参数错在返回前就抛（不排队、不等），免得异步注册把错藏到 wait 里。"""
+        with self.assertRaises(events.UiaError if hasattr(events, 'UiaError') else Exception):
+            self.bus.listen_nowait('FocusChanged', target=1234)
+
     def test_unsubscribe_stops_events(self):
         sub = self.bus.listen('FocusChanged', timeout=_REGISTER_TIMEOUT)
         first = self._await(sub)

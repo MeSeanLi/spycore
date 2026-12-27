@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.33`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.34`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -27,10 +27,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.33/spycore-0.2.33-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.34/spycore-0.2.34-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.33-py3-none-any.whl
+pip install spycore-0.2.34-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -518,6 +518,46 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+### 0.2.34（2026-12-27）
+
+这一版动的是**事件注册阻塞调用线程**这个真痛点。
+
+0.2.33 在同一台机器上实测到：进程里第一次注册事件在机器忙时要 **240 秒**才能返回
+（0.2.32 空载口径是 0.3~49 s）。同步的 `listen()` 会把调用线程一起冻住 4 分钟，
+对一个「装到别人机器上」的库来说这不能接受。
+
+新增 `EventBus.listen_nowait()`：**参数和 `listen()` 完全一样，但不等注册完成**，
+立刻返回一个 `PendingSubscription`；注册照旧跑在事件线程上。
+
+```python
+bus = spycore.uiapp.events.EventBus()
+pending = bus.listen_nowait('FocusChanged')   # 立刻返回，毫秒级
+do_your_other_work()                          # 这期间注册在后台进行
+sub = pending.wait(timeout=300)               # 真要用再等，拿到的是普通 Subscription
+```
+
+`PendingSubscription` 的接口：
+
+| 成员 | 行为 |
+| --- | --- |
+| `done` | 注册有没有结论（成功或失败） |
+| `subscription` | 注册完成后拿到订阅；没完成回 `None`，**不抛** |
+| `wait(timeout=None)` | 等注册完成并返回 `Subscription`；超时抛带归因的 `UiaError` |
+| `cancel()` | 放弃这次订阅。注册还在路上也能取消（注销排在同一队列后面，FIFO 保证顺序） |
+| `with pending as sub:` | 等价于 `wait()`，退出时 `cancel()` |
+
+两条设计约定：
+
+- **参数错误在返回前就抛**（比如给全局的 `FocusChanged` 传了 target），不会把错藏到
+  `wait()` 里——异步化只该异步「等待」，不该异步「校验」。
+- 注册失败原样抛，消息里带「注册 N 秒未返回」的归因和当时的建议，不静默吞。
+
+老代码不受影响：`listen()` 行为没变，仍是同步等待；不想被冻住就换 `listen_nowait()`。
+
+**门禁**：1545 passed / 30 skipped / 331 subtests（新增 4 条真机用例：立刻返回的耗时上界、
+同步与异步订阅并存互不干扰、注册未完成即取消、参数错立刻抛），`pyflakes` 干净，
+死属性门禁命中 0 处。
+
 ### 0.2.33（2026-12-27）
 
 这一版不加 API，补的是**证据**：非 100% 缩放下坐标口径到底对不对。以前的结论只有 100%
@@ -627,7 +667,7 @@ provider 关窗后对 `ControlType` 回 `E_ACCESSDENIED (0x80070005)` 时，`wai
   `psutil>=5.9`（`uiapi/guard.py` 的崩溃盯守用它）。0.2.32 起统一按元数据说话：装轮子会带上
   `comtypes` 与 `psutil`，安装段的「要求」也按这条改了。
 
-**门禁**：源码树 1543 passed / 28 skipped / 331 subtests，`pyflakes` 干净（生成物按口径排除），干净 venv 冒烟全过。**100% / 125% / 150% 三档各跑一遍全量，三档都是 1543 passed / 28 skipped / 331 subtests**（同一批用例、只是系统缩放不同），这条不再只是口头承诺。
+**门禁**：源码树 1545 passed / 30 skipped / 331 subtests，`pyflakes` 干净（生成物按口径排除），干净 venv 冒烟全过。**100% / 125% / 150% 三档各跑一遍全量，三档都是 1543 passed / 28 skipped / 331 subtests（0.2.34 提高到 1545）**（同一批用例、只是系统缩放不同），这条不再只是口头承诺。
 
 ### 0.2.31（2026-12-27）
 
