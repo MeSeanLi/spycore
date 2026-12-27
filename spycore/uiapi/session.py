@@ -7,6 +7,12 @@
 
 from __future__ import annotations
 
+#: 公开面（0.3.1 起显式声明；改/删要走 README 的弃用流程）。
+__all__ = [
+    'UiaSession',
+    'element_at_point',
+]
+
 from concurrent.futures import Future
 from contextlib import contextmanager
 
@@ -17,8 +23,8 @@ from spycore.uiapp.screen import contains_point
 from .walk import build_tree, node_from
 from spycore.uiapp.worker import UiaWorker
 
-
 @contextmanager
+
 def _com_op(op: str):
     """把跨进程 CAS 调用抛出的 COMError 统一翻译成本层异常。"""
     try:
@@ -27,7 +33,6 @@ def _com_op(op: str):
         raise
     except Exception as exc:                  # noqa: BLE001
         raise classify(exc, op=op) from exc
-
 
 class UiaSession:
     """一个 UIA 会话 = 一条 COM 线程 + 一张句柄表。"""
@@ -199,7 +204,6 @@ class UiaSession:
 
         return self._worker.submit(job)
 
-
 def _point(x: int, y: int):
     """构造 UIA 要的 POINT。
 
@@ -212,7 +216,6 @@ def _point(x: int, y: int):
     point.x = int(x)
     point.y = int(y)
     return point
-
 
 def element_at_point(rt, x: int, y: int) -> Element | None:
     """「屏幕点 → 活 ``Element``」的**唯一实现**（同步、当前线程）。

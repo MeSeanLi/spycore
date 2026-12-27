@@ -11,6 +11,14 @@
 """
 from __future__ import annotations
 
+#: 公开面（0.3.1 起显式声明；改/删要走 README 的弃用流程）。
+__all__ = [
+    'ComJob',
+    'ComWorker',
+    'verify_worker',
+    'shutdown_verify_worker',
+]
+
 import queue
 import threading
 
@@ -23,7 +31,6 @@ import comtypes
 #: pywinauto 先 → 0，且后者没有任何警告。主程序在按需导入 pywinauto 时
 #: 会把这次改写关在函数内（见 pywinauto_toolkit 的 finally），单测锁住它。
 COINIT_STA = 2
-
 
 class ComJob:
     """提交给 COM 线程的一次任务；Tk 只轮询 ``done``，绝不阻塞等结果。"""
@@ -42,7 +49,6 @@ class ComJob:
         if self.error is not None:
             raise self.error
         return self.value
-
 
 class ComWorker:
     """一条长驻线程、一次 CoInitialize：所有复核 COM 调用都在这里串行。
@@ -110,10 +116,8 @@ class ComWorker:
         thread.join(timeout)
         return not thread.is_alive()
 
-
 _VERIFY_WORKER = None
 _VERIFY_LOCK = threading.Lock()
-
 
 def verify_worker():
     """全进程共用这一条复核线程（惰性创建，退出时 shutdown）。"""
@@ -122,7 +126,6 @@ def verify_worker():
         if _VERIFY_WORKER is None:
             _VERIFY_WORKER = ComWorker()
         return _VERIFY_WORKER
-
 
 def shutdown_verify_worker():
     """关掉进程内那个共享的「复核」工作线程（幂等，没起过就直接返回）。

@@ -18,6 +18,10 @@ rid 记，不能靠遍历顺序把 A 的身份贴给 B；展开顺序保持 raw 
 
 from __future__ import annotations
 
+#: 公开面（0.3.1 起显式声明；改/删要走 README 的弃用流程）。
+__all__ = [
+    'walk_cached',
+]
 
 def _pack(kids, identity, children):
     """把直接子级连同各自身份打包；子级未知的项保留但不再展开。"""
@@ -26,7 +30,6 @@ def _pack(kids, identity, children):
         c_info, c_ct = identity(child)
         out.append((child, c_info, c_ct, children(child)))
     return out
-
 
 def walk_cached(root, identity, children):
     """先序遍历一棵已缓存的子树。

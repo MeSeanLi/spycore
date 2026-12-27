@@ -11,6 +11,13 @@
 
 from __future__ import annotations
 
+#: 公开面（0.3.1 起显式声明；改/删要走 README 的弃用流程）。
+__all__ = [
+    'Runtime',
+    'thread_runtime',
+    'drop_thread_runtime',
+]
+
 import threading
 
 import comtypes.client as cc
@@ -27,10 +34,8 @@ SCOPE_SUBTREE = 7
 #: AutomationElementMode：Full 下 provider 才回结构（拿子级要用）
 AutomationElementMode_Full = 1
 
-
 #: 首次绑定的串行化锁（见 ``Runtime.bind``，外部验收 S-2）。
 _BIND_LOCK = threading.Lock()
-
 
 class Runtime:
     """IUIAutomation 的唯一持有者。仅在 COM 工作线程上创建与使用。"""
@@ -203,9 +208,7 @@ class Runtime:
         self._uia = None
         self._uia_mod = None
 
-
 _LOCAL = threading.local()
-
 
 def thread_runtime() -> Runtime:
     """当前线程的 Runtime：**一个 COM 线程一份**，绝不跨线程传。
@@ -219,7 +222,6 @@ def thread_runtime() -> Runtime:
         runtime = Runtime()
         _LOCAL.runtime = runtime
     return runtime
-
 
 def drop_thread_runtime() -> None:
     """线程退出前放掉本线程的 Runtime（CoUninitialize 之前调用）。"""

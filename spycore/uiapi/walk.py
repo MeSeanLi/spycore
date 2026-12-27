@@ -7,6 +7,13 @@ UIA 的树是按「取一次子节点」逐层展开的——没有一次拿全�
 
 from __future__ import annotations
 
+#: 公开面（0.3.1 起显式声明；改/删要走 README 的弃用流程）。
+__all__ = [
+    'Node',
+    'node_from',
+    'build_tree',
+]
+
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 
@@ -17,8 +24,8 @@ from spycore.uiapp.metrics import Metrics
 #: 每处理多少个节点回调一次进度。太大界面像卡住，太小自己成了瓶颈。
 PROGRESS_STRIDE = 128
 
-
 @dataclass
+
 class Node:
     """一个控件节点的快照。无 COM 引用，可跨线程、可序列化。"""
 
@@ -63,7 +70,6 @@ class Node:
     def __len__(self) -> int:
         return len(self.children)
 
-
 def node_from(element: Element, depth: int, metrics: Metrics | None = None,
               extra: bool = False) -> Node:
     """从一个（通常已缓存的）Element 取快照。属性读取顺序按缓存局部性排。
@@ -103,7 +109,6 @@ def node_from(element: Element, depth: int, metrics: Metrics | None = None,
         metrics.add('nodes')
     return node
 
-
 def _enumerate(element: Element, cached: bool, metrics: Metrics | None):
     """列子级。返回 ``(children, reason)``：成功时 reason 为 None。
 
@@ -121,7 +126,6 @@ def _enumerate(element: Element, cached: bool, metrics: Metrics | None):
             if attempt == 2:
                 return None, str(exc)
     return None, 'unknown'
-
 
 def build_tree(
     root: Element,

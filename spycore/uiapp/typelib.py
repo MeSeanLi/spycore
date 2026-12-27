@@ -34,6 +34,10 @@ major.minor 相同就放行（生成物只用到 ``COMMETHOD`` / ``GUID`` / ``IU
 """
 from __future__ import annotations
 
+#: 内部模块：类型库三件套的落地与校验，不对外承诺。
+#: 显式空元组 = 内部模块，不算公开面，也不承诺任何名字。
+__all__ = ()
+
 import importlib.util
 import re
 import sys
@@ -55,21 +59,17 @@ FACADE = MODULES[-1][0]
 _DIR = Path(__file__).with_name('_typelib')
 _LOCK = threading.Lock()
 
-
 def vendored_files() -> list[Path]:
     """包内三个生成物的绝对路径（按加载顺序）；用来做「确实带进轮子了」的断言。"""
     return [_DIR / name for _name, name in MODULES]
 
-
 #: 生成物里那一行版本检查；换成我们按 major.minor 判的闸。
 _VERSION_CALL = re.compile(r"_check_version\(\s*[\'\"]([0-9.]+)[\'\"]\s*,[^)]*\)")
-
 
 def _comtypes_major_minor() -> str:
     raw = getattr(sys.modules.get('comtypes'), '__version__', '') or ''
     parts = raw.split('.')
     return '.'.join(parts[:2]) if len(parts) >= 2 else raw
-
 
 def _patch_source(name: str, text: str) -> str:
     """把生成物里的精确版本检查换成 major.minor 检查。"""
@@ -82,7 +82,6 @@ def _patch_source(name: str, text: str) -> str:
         return text                        # 没有那行（更新版本的生成器可能改了写法）
     return patched
 
-
 def _check_version_compat(declared: str) -> None:
     installed = _comtypes_major_minor()
     want = '.'.join(declared.split('.')[:2])
@@ -90,7 +89,6 @@ def _check_version_compat(declared: str) -> None:
         raise ImportError(
             f'包内类型库是 comtypes {declared} 生成的，当前装的是 {installed}；'
             'major.minor 不同就不再兼容，改走 GetModule 现场生成')
-
 
 def _load_compat(module_name: str, path: Path, *, register: bool = True):
     """按源码加载包内生成物，加载前把精确版本检查换成 major.minor 检查。
@@ -109,7 +107,6 @@ def _load_compat(module_name: str, path: Path, *, register: bool = True):
     code = compile(patched, str(path), 'exec')
     exec(code, module.__dict__)                                # noqa: S102 - 执行我们自己的生成物
     return module
-
 
 def install_vendored() -> bool:
     """把包内生成物注册进 ``sys.modules``；成功 True，任何一步失败都回滚成 False。
@@ -151,7 +148,6 @@ def install_vendored() -> bool:
             return False
         return True
 
-
 def ensure() -> str:
     """保证类型库可用，返回这次走的是哪条路：``cached`` / ``vendored`` / ``generated``。
 
@@ -167,7 +163,6 @@ def ensure() -> str:
     if FACADE in sys.modules:
         return 'cached'
     return 'vendored' if install_vendored() else 'generated'
-
 
 def loaded_from_package() -> bool:
     """当前 ``comtypes.gen.UIAutomationClient`` 是不是来自包内那份（供测试与归因用）。"""

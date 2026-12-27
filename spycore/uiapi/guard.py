@@ -12,11 +12,15 @@ EMC（Simphony，.NET/WinForms）就是典型：一深挖到网格行，读一�
 
 from __future__ import annotations
 
+#: 公开面（0.3.1 起显式声明；改/删要走 README 的弃用流程）。
+__all__ = [
+    'ProcessGuard',
+]
+
 import psutil
 
 from spycore.uiapp.errors import UiaTargetGone
 from .walk import Node
-
 
 class ProcessGuard:
     """每 N 个节点检查一次目标进程是否还活着。"""

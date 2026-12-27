@@ -52,6 +52,26 @@
 """
 from __future__ import annotations
 
+#: 公开面（0.3.1 起显式声明；改/删要走 README 的弃用流程）。
+__all__ = [
+    'LocatorError',
+    'Level',
+    'WalkResult',
+    'LayerDiag',
+    'MISS',
+    'BAD_PLAN',
+    'BUDGET',
+    'DIAG_DEPTH',
+    'DIAG_GAVE_UP',
+    'DIAG_INDEX',
+    'parse',
+    'find_all',
+    'find_one',
+    'level_of',
+    'diagnose',
+    'walk',
+]
+
 import re
 import time
 
@@ -94,10 +114,8 @@ ERROR = 'error'            # provider 报错
 #: 是判级的根：拿半路的落点当结论，会把「没验完」说成「点到的不是它」。
 BUDGET = 'budget'
 
-
 class LocatorError(Exception):
     """计划不合法（不是「没找到」，是「这条计划没法执行」）。"""
-
 
 class Level:
     """一层搜索条件：控件类型 + 身份属性 + 序号 + 深度。"""
@@ -188,7 +206,6 @@ class Level:
             bits.append('Depth=%d' % self.depth)
         return ctor + '(' + ', '.join(bits) + ')'
 
-
 def _control_type_of(ctor: str, props: dict) -> int | None:
     """把「构造名 / ControlType 参数」翻成控件类型号。
 
@@ -209,7 +226,6 @@ def _control_type_of(ctor: str, props: dict) -> int | None:
         return CONTROL_TYPE_IDS[stem]
     raise LocatorError(f'未知控件类型 {ctor!r}')
 
-
 def _as_type_id(value) -> int | None:
     if isinstance(value, bool):
         raise LocatorError('ControlType 不接受布尔值')
@@ -229,12 +245,10 @@ def _as_type_id(value) -> int | None:
         raise LocatorError(f'未知控件类型 {value!r}')
     return type_id
 
-
 def _as_index(value) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise LocatorError('foundIndex 必须是整数')
     return value
-
 
 def _as_depth(props: dict) -> int:
     """深度上限：``searchDepth`` 优先，其次 ``Depth``；0/UNBOUNDED 视为不限。"""
@@ -247,7 +261,6 @@ def _as_depth(props: dict) -> int:
                 return 0
             return value
     return 0
-
 
 def parse(plan) -> tuple[Level, ...]:
     """把 ast 计划翻成 :class:`Level` 序列；不合法的计划抛 :class:`LocatorError`。"""
@@ -286,9 +299,7 @@ def parse(plan) -> tuple[Level, ...]:
         raise LocatorError('计划为空')
     return tuple(levels)
 
-
 # -------------------------------------------------------------------- 搜索
-
 
 def _pick(found: list, index: int):
     """按 ``foundIndex``（1 起，负数从末尾）取一个；越界返回 None。"""
@@ -301,7 +312,6 @@ def _pick(found: list, index: int):
     if index < 1 or index > len(found):
         return None
     return found[index - 1]
-
 
 def _bounded_search(parent, level: Level, deadline: float | None, *, collect_all: bool = False):
     """有限深度搜索：逐层展开直接子级，命中到就停（先序）。
@@ -341,7 +351,6 @@ def _bounded_search(parent, level: Level, deadline: float | None, *, collect_all
     # 「只要第 N 个」两条语义各自干净。
     raw_found = _scan(parent, level, deadline, raw=True, collect_all=collect_all)
     return raw_found if len(raw_found) > len(found) else found
-
 
 def _scan(parent, level: Level, deadline: float | None, *, raw: bool,
           collect_all: bool = False):
@@ -393,8 +402,6 @@ def _scan(parent, level: Level, deadline: float | None, *, raw: bool,
     walk(parent, 0)
     return found
 
-
-
 def _matches_exact(element, exact: dict) -> bool:
     if 'name' in exact and (element.name or '') != exact['name']:
         return False
@@ -406,9 +413,7 @@ def _matches_exact(element, exact: dict) -> bool:
         return False
     return True
 
-
 # ------------------------------------------------- 一次往返 + 父链校验（快路）
-
 
 def _is_desktop_root(element) -> bool:
     """是不是桌面根。桌面根上做 Descendants 等于把整个桌面翻一遍。"""
@@ -416,7 +421,6 @@ def _is_desktop_root(element) -> bool:
         return element.parent() is None
     except Exception:                                     # noqa: BLE001
         return False
-
 
 def _depth_from(element, parent, limit: int):
     """``element`` 到 ``parent`` 的边数；超窗或走不到 ``parent`` 返回 None。
@@ -446,7 +450,6 @@ def _depth_from(element, parent, limit: int):
             return None
         current = above
     return None
-
 
 def _probe_candidates(parent, level: Level):
     """一次 ``FindAll(Descendants, 条件)`` + 父链深度校验，返回窗口内的候选。
@@ -484,14 +487,12 @@ def _probe_candidates(parent, level: Level):
         kept.append(hit)
     return kept
 
-
 def _raw_fallback(parent, level: Level, deadline: float | None, *, collect_all: bool):
     """raw 视图兜底扫一遍（建树就是 raw，非控件壳层下的控件只在这里可见）。"""
     limit = deadline
     if limit is None:
         limit = time.monotonic() + RAW_FALLBACK_BUDGET
     return _scan(parent, level, limit, raw=True, collect_all=collect_all)
-
 
 def find_all(parent, level: Level) -> list:
     """在 ``parent`` 的子树里找这一层的全部命中（按树序）。
@@ -520,7 +521,6 @@ def find_all(parent, level: Level) -> list:
     if found:
         return found
     return _raw_fallback(parent, level, None, collect_all=True)
-
 
 def level_of(*, control_type=None, name=None, class_name=None,
              automation_id=None, sub_name=None, regex_name=None,
@@ -561,7 +561,6 @@ def level_of(*, control_type=None, name=None, class_name=None,
         found_index=_as_index(found_index),
         depth=depth,
     )
-
 
 def find_one(parent, level: Level | None = None, **conditions):
     """``foundIndex`` 那一个；拿不到返回 ``None``。
@@ -625,7 +624,6 @@ def find_one(parent, level: Level | None = None, **conditions):
         return hit
     return _pick(_raw_fallback(parent, level, None, collect_all=False), 1)
 
-
 # ------------------------------------------------------ 失败归因：逐层断点
 #
 # 复核失败时用户要回答的是「**哪一层**断了、为什么断」，只回一句「没找到这个
@@ -646,7 +644,6 @@ DIAG_GAVE_UP = 'gave_up'
 
 #: 找实际深度时的父链上限。链层级再深也不会超过这个数，卡死避免走到底。
 DIAG_DEPTH_CAP = 96
-
 
 class LayerDiag:
     """一条链上**某一层**的断点证据。
@@ -683,7 +680,6 @@ class LayerDiag:
         return (f'LayerDiag(#{self.number}/{self.total}, ok={self.ok}, '
                 f'hint={self.hint!r}, count={self.count}, wider={self.wider}, '
                 f'depth={self.depth_seen})')
-
 
 def _layer_evidence(parent, level: Level, index: int, total: int) -> LayerDiag:
     """一层没命中时，把它「有几个候选 / 差在哪」量出来。
@@ -745,7 +741,6 @@ def _layer_evidence(parent, level: Level, index: int, total: int) -> LayerDiag:
     return LayerDiag(index, total, level, False, count=count, wider=wider,
                      depth_seen=depth_seen, hint=hint, error=error)
 
-
 def diagnose(plan, *, elements=(), root=None, timeout: float | None = None):
     """逐层走一遍，把**第一次断掉的那一层**的证据带回来。
 
@@ -794,9 +789,7 @@ def diagnose(plan, *, elements=(), root=None, timeout: float | None = None):
         parent = hit
     return tuple(rows)
 
-
 # ---------------------------------------------------------------------- 走链
-
 
 class WalkResult:
     """一次走链的结果。``reason`` 只在失败时有效（MISS / BAD_PLAN / ERROR /
@@ -827,7 +820,6 @@ class WalkResult:
         return (f'WalkResult(ok={self.ok}, levels={len(self.elements)}, '
                 f'reason={self.reason!r}, failed={self.failed_level}, '
                 f'{self.elapsed * 1000:.0f}ms)')
-
 
 def walk(plan, *, root=None, timeout: float | None = None,
          stop_at: int = 0) -> WalkResult:
@@ -874,7 +866,6 @@ def walk(plan, *, root=None, timeout: float | None = None,
             return WalkResult(False, tuple(elements), BUDGET, len(elements), '',
                               time.monotonic() - started)
     return WalkResult(True, tuple(elements), elapsed=time.monotonic() - started)
-
 
 def _root_element():
     """桌面根：优先用调用方线程已绑定的 Runtime，避免另开 STA 线程。"""

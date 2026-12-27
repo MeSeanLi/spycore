@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.3.0`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.3.1`，API 已冻结（全包扫描，28 个模块 / 227 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -27,10 +27,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.3.0/spycore-0.3.0-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.3.1/spycore-0.3.1-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.3.0-py3-none-any.whl
+pip install spycore-0.3.1-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -508,17 +508,58 @@ from spycore.uiapp.errors import UiaError, UiaStale, UiaNotFound, UiaPatternUnsu
 
 **这么定的理由**：包体积和多一个二进制依赖，都是「别人装不上」的直接原因；上面这些一旦重写，就等于把老包再写一遍——和「简洁、无兼容包袱」冲突。
 
-## 兼容性与弃用（0.3.0 起）
+## 兼容性与弃用（0.3.0 起，0.3.1 改为全包扫描）
 
-**公开面是写下来的，不是猜的。** 13 个公开模块都有显式 `__all__`，共 149 个公开名字，
+**公开面是写下来的，不是猜的。** 包里每个模块都有显式 `__all__`；全包扫描下来
+**28 个模块**（其中 25 个公开）+ 3 个显式声明的内部模块，共 **227 个公开名字**，
 清单落在 `pkg/api_surface.txt`（人读版 `pkg/API.md`，两份都是自动生成、别手改）。
+
+**模块范围靠发现，不靠清单。** 从 `spycore` 包根往下遍历所有非下划线模块——
+新加一个模块不会被漏掉，只会被要求表态。0.3.0 用的是手写 13 个模块的白名单，
+`locator` / `atomic` / `verdict` / `uiapi.*` / `runtime` / `patterns` 这些产品真在用的
+模块因此一直在快照之外，门禁自带盲区；0.3.1 把这条路堵掉。
+
+**表态只有三种**：
+
+| 写法 | 含义 |
+| --- | --- |
+| `__all__ = ['a', 'b']` | 这几个名字是对外承诺 |
+| `__all__ = ()` | 显式声明「内部模块，别用」：仍可 import，但不承诺任何名字 |
+| 没有 `__all__` | 缺陷，门禁红 |
+
+当前内部模块只有三个：`spycore.uiapp.metrics`（库内计时）、`spycore.uiapp.typelib`
+（类型库落地与校验）、`spycore.uiapp.worker`（常驻 UIA 工作线程，对外入口是
+`spycore.uiapi` 与 `spycore.uiapp.quick`）。
+
+**表面以 `__all__` 为准，不看对象从哪来。** 模块级常量（dict / frozenset / int）
+也是公开面的一部分——0.3.0 的取数把非函数对象漏掉了（属性表、控件类型名映射因此
+没进快照），0.3.1 修掉：常量由类型与摘要自动描述（`dict 常量（12 项）`、
+`int 常量 = 400`），不要求 docstring；可调用对象必须有 docstring 首行。
+
+**两种导入写法都长期有效**：
+
+```python
+from spycore.uiapp.actions import apply      # 全路径：推荐，最明确
+from spycore.uiapp import actions            # 包内子模块：也承诺，不靠 Python 的兜底行为
+```
+
+也就是说「包模块名」本身也算接口的一部分：`spycore.uiapp.actions` /
+`spycore.uiapp.locator` / `spycore.uiapi.walk` 这类模块路径不会悄悄改名。
+
+**同一批名字有两个入口时，两个都算数**：`spycore` 顶层的 15 个名字（`LiveHit` /
+`TargetSeed` / `RecoverSpec` / `probe_point` / `resolve_seed` / `same_granularity` /
+`live_worker` / `shutdown_live_worker` / `taskbar_seed` / `ComJob` / `ComWorker` /
+`verify_worker` / `shutdown_verify_worker` / `COINIT_STA` / `__version__`）是
+`spycore.live_access`、`spycore.com_runtime` 里同名对象的**再导出**，顶层是推荐入口，
+原模块路径作为长期等价入口保留（不是过渡期，没有废弃时间表）。
 
 门禁 `tests/test_api_surface.py` 每次都会拿现算结果和快照比对：
 
 - 公开面变了而快照没更新 → **门禁红**，并打印差异；有意改面就
   `python _team/api_surface.py` 重新生成，让这次改动出现在提交 diff 里。
-- 任何公开名字缺 docstring 首行 → 红（「每个公开 API 有文档」这条是机械检查的）。
-- 任何公开模块没有显式 `__all__` → 红。
+- 任何可调用公开名字缺 docstring 首行 → 红（「每个公开 API 有文档」这条是机械检查的）。
+- 任何被扫到的模块没有显式 `__all__` → 红；内部模块清单变了 → 红（要显式改断言）。
+- 扫到的模块数 / 公开名字数低于下界 → 红（防取数逻辑坏成「扫了个空」）。
 
 版本号语义（1.0 起承诺，0.x 阶段先照着做）：
 
@@ -532,11 +573,12 @@ from spycore.uiapp.errors import UiaError, UiaStale, UiaNotFound, UiaPatternUnsu
 
 1. 在名字的 docstring 里写「**0.x.y 起弃用，替代品是 …**」，并在调用时
    `warnings.warn(..., DeprecationWarning)`；
-2. 至少保留**两个**小版本；
+2. 至少保留**两个**小版本（跨大版本不自动清零，仍按两个小版本算）；
 3. 到期再删，同时更新 `pkg/api_surface.txt` 并在「版本」一节写明删了什么、替代品是谁。
 
 什么算破坏性变更（会跳 MAJOR）：删公开名字、改签名必选参数、改默认值、改返回值形状、
-改异常类型、改坐标/单位口径、把「不抛」改成「抛」（或反过来）。
+改异常类型、改坐标/单位口径、把「不抛」改成「抛」（或反过来）、把某个模块从公开改成内部
+（`__all__ = ()`）、把再导出删掉。
 
 ## 许可
 
@@ -547,6 +589,45 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 <a id="changelog"></a>
 
 ## 版本
+
+### 0.3.1（2026-12-27）
+
+这一版修的是 0.3.0 自己留下的**两个盲区**——由包的第一个真实消费者（豆包主线的
+GCS / GlobalControlSpy）在跟版评审里点出来的，清单和证据都在
+`_team/ASK_NEIGHBOR_20261227.md`。
+
+**问题一：冻结的是白名单，不是整个包。** 0.3.0 说「13 个公开模块 / 149 个名字」，
+但那 13 个是手写列出来的。产品 100% 依赖的 `spycore.uiapp.locator`（定位解释器、
+`walk` / `diagnose` / 8 个诊断常量）、`spycore.atomic`、`spycore.verdict`、
+`spycore.uiapi.*`、`spycore.uiapp.runtime` / `patterns` 全都不在表里，
+等于**公开面没盖住真正在用的东西**。
+
+**问题二：模块级常量被取数逻辑整类漏掉。** 0.3.0 用 `obj.__module__ == 模块名`
+过滤「本模块自己定义的」，副作用是所有 dict / frozenset / int 常量（属性表
+`PROPERTY_IDS`、控件类型名映射 `CONTROL_TYPE_LEGACY_IDS` 等）都消失了。
+
+**改法**
+
+1. `discover_modules()` **全包扫描**：从包根往下的非下划线模块全部纳入，
+   白名单删除。新模块不会被漏掉，只会被要求表态。
+2. 表面以 `__all__` 为准，不再看对象哪来的；常量由类型与摘要自动描述。
+3. 13 个原本没 `__all__` 的模块全部补上：`locator`(16)、`live_access`(21)、
+   `verdict`(5)、`com_runtime`(4)、`patterns`(4)、`runtime`(3)、`uiapi.walk`(3)、
+   `uiapi.session`(2)、`uiapi.cache_walk`(1)、`uiapi.guard`(1)；
+   `metrics` / `typelib` / `worker` 显式 `__all__ = ()` 声明为内部模块。
+4. `props.__all__` 补 5 个常量（`PROPERTY_IDS`、`PROPERTY_NAME_PIDS`、
+   `CONTROL_TYPE_LEGACY_IDS`、`CONTROL_TYPE_LEGACY_NAMES`、`ELEMENT_VALUED_PIDS`），
+   `patterns` 补 `PATTERN_IDS`。
+5. 门禁从 3 条变 4 条：加了「内部模块清单固定」「模块数/名字数有下界」两条，
+   防的正是「扫了个空还报绿」。
+6. README「兼容性与弃用」重写：三种表态、两种导入写法都承诺、顶层与模块路径两个
+   入口等价且都长期有效、什么算破坏性变更（含「公开改成内部」）。
+
+**结果**：13 个模块 / 149 个名字 → **28 个模块（25 公开 + 3 内部）/ 227 个名字**。
+
+**顺手补的文档**：`verdict.area` 缺 docstring（它同时被 `atomic` 再导出，
+一处缺两处红），已补。取数口径变更后唯一的「缺说明」就是这一条，其余 226 个
+可调用名字本来就有文档。
 
 ### 0.3.0（2026-12-27）
 
@@ -568,11 +649,8 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
    机械检查的，不是靠人盯。
 5. README 新增「兼容性与弃用」一节：版本位语义、弃用三步流程、什么算破坏性变更。
 
-**取数口径**（写进 `tests/api_surface_util.py` 的 docstring，免得以后争）
-
-- 「公开面」= 模块的 `__all__`；没 `__all__` 直接判红，不允许模糊。
-- 参与统计的模块表是**显式列出来**的（13 个），不靠扫描发现——避免内部模块被顺手冻结。
-- `capture` 的 `BITMAPINFOHEADER` / `BITMAPINFO` 属 ctypes 实现细节，不进公开面。
+**取数口径（0.3.1 起已作废，见上一节）**：当时用的是显式 13 个模块的清单——正是
+0.3.1 要修的白名单盲区；同时靠 `obj.__module__` 判「本模块定义」，把模块级常量漏掉了。
 
 ### 0.2.34（2026-12-27）
 

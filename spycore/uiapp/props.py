@@ -60,6 +60,11 @@ __all__ = [
     'live_value',
     'normalize',
     'rect_size',
+    'CONTROL_TYPE_LEGACY_IDS',
+    'CONTROL_TYPE_LEGACY_NAMES',
+    'ELEMENT_VALUED_PIDS',
+    'PROPERTY_IDS',
+    'PROPERTY_NAME_PIDS',
 ]
 
 def build_tree_cache_request(uia, *, raw_view: bool = False, extra_pids=(),

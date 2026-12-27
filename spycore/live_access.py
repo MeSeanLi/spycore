@@ -9,6 +9,31 @@
 """
 from __future__ import annotations
 
+#: 公开面（0.3.1 起显式声明；改/删要走 README 的弃用流程）。
+__all__ = [
+    'LiveHit',
+    'TargetSeed',
+    'RecoverSpec',
+    'probe_point',
+    'resolve_seed',
+    'same_granularity',
+    'live_worker',
+    'shutdown_live_worker',
+    'taskbar_seed',
+    'type_key',
+    'resolve_point_granularity',
+    'refine_to_atomic',
+    'band_of',
+    'is_immersive_band',
+    'screen_area',
+    'monitor_area',
+    'window_identity',
+    'is_lying_rect',
+    'union_rect',
+    'trim_outlier_rects',
+    'ImmersiveRegionPolicy',
+]
+
 from dataclasses import dataclass
 import ctypes
 from ctypes import wintypes
@@ -23,9 +48,7 @@ from .uiapp.runtime import thread_runtime
 from .uiapp.screen import contains_point
 from .verdict import has_area as _has_area, _overlap_area  # 几何原语单一事实来源
 
-
 Rect = tuple[int, int, int, int]
-
 
 def _rect(ctl):
     """元素矩形 ``(left, top, right, bottom)``；失败返回 None。
@@ -38,13 +61,11 @@ def _rect(ctl):
     except Exception:
         return None
 
-
 def _rid(ctl):
     try:
         return tuple(ctl.runtime_id or ())
     except Exception:
         return ()
-
 
 def _element_from_point(x, y):
     """屏幕坐标 → 实时 :class:`Element`；该点没有元素时返回 None。"""
@@ -60,7 +81,6 @@ def _element_from_point(x, y):
         return None
     return Element(rt, raw)
 
-
 def type_key(name):
     """控件类型名比对键：``Window`` 与 ``WindowControl`` 视作同一类型。
 
@@ -73,7 +93,6 @@ def type_key(name):
     """
     key = str(name or '').strip().lower()
     return key[:-7] if key.endswith('control') else key
-
 
 # ── 沉浸界面判定与矩形：撒谎精化 ─────────────────────────────────────────
 # 实测（2026-12-06 band 全景探针 + 开始菜单定向探针）：普通窗口 band=1、
@@ -104,11 +123,9 @@ REFINE_TTL = 5.0
 _u32 = ctypes.windll.user32
 _band_buf = ctypes.c_uint(0)
 
-
 def is_immersive_band(band):
     """band 值 → 是否沉浸段；None（查不到）不算。"""
     return band is not None and IMMERSIVE_BAND_MIN <= band <= IMMERSIVE_BAND_MAX
-
 
 def band_of(hwnd):
     """GetWindowBand 官方 API；失败/无句柄返回 None。"""
@@ -122,7 +139,6 @@ def band_of(hwnd):
     except Exception:
         return None
 
-
 def screen_area():
     """虚拟屏面积；查询失败返回 0（调用方跳过精化）。"""
     try:
@@ -131,14 +147,12 @@ def screen_area():
     except Exception:
         return 0
 
-
 class _MonitorInfo(ctypes.Structure):
     """GetMonitorInfoW 的 MONITORINFO（cbSize + 两个 RECT + flags）。"""
     _fields_ = [('cbSize', wintypes.DWORD),
                 ('rcMonitor', wintypes.RECT),
                 ('rcWork', wintypes.RECT),
                 ('dwFlags', wintypes.DWORD)]
-
 
 def monitor_area(hwnd):
     """hwnd 所属显示器的像素面积；无句柄/查询失败返回 0（回退虚拟屏）。
@@ -169,11 +183,9 @@ def monitor_area(hwnd):
     except Exception:
         return 0
 
-
 class _FileTime(ctypes.Structure):
     """GetProcessTimes 的 FILETIME（两个 DWORD）。"""
     _fields_ = [('low', wintypes.DWORD), ('high', wintypes.DWORD)]
-
 
 def window_identity(hwnd):
     """hwnd 的进程代次身份 ``(pid, 进程创建 ticks)``；失败/无句柄返回 None。
@@ -210,7 +222,6 @@ def window_identity(hwnd):
     except Exception:
         return None
 
-
 def is_lying_rect(rect, basis_px):
     """rect 覆盖大半判定基准 → 撒谎（UIA/Win32 对沉浸宿主都会这样）。
 
@@ -220,7 +231,6 @@ def is_lying_rect(rect, basis_px):
         return False
     return (rect[2] - rect[0]) * (rect[3] - rect[1]) > LYING_RATIO * basis_px
 
-
 def union_rect(rects):
     """矩形并集包围盒；空集返回 None。"""
     rects = [r for r in rects if _has_area(r)]
@@ -228,7 +238,6 @@ def union_rect(rects):
         return None
     return (min(r[0] for r in rects), min(r[1] for r in rects),
             max(r[2] for r in rects), max(r[3] for r in rects))
-
 
 def trim_outlier_rects(rects):
     """剔除把并集边独占撑出的「隐形叠层」矩形，返回保留列表。
@@ -269,7 +278,6 @@ def trim_outlier_rects(rects):
         del kept[victim]
     return kept
 
-
 def _refine_immersive(root, basis_px):
     """下钻两层收集诚实子级矩形，剔隐形叠层后取并集推真实面板边界。
 
@@ -295,10 +303,8 @@ def _refine_immersive(root, basis_px):
             stack.append((ch, depth + 1))
     return union_rect(trim_outlier_rects(honest))
 
-
 def _point_in(rect, x, y):
     return rect[0] <= x < rect[2] and rect[1] <= y < rect[3]
-
 
 class ImmersiveRegionPolicy:
     """沉浸界面的可信矩形策略：判定 → 撒谎检测 → 下钻 → 剔除 → 缓存。
@@ -376,9 +382,7 @@ class ImmersiveRegionPolicy:
             self._cache[root_key] = (refined, self._clock(), r, identity)
         return refined if refined is not None else r
 
-
 _IMMERSIVE_POLICY = ImmersiveRegionPolicy()   # COM 线程专用，单实例
-
 
 def _safe_type(ctl):
     """控件类型标准名（``Window`` / ``Button``…）；读不到返回空串。"""
@@ -386,7 +390,6 @@ def _safe_type(ctl):
         return str(ctl.control_type_name or '')
     except Exception:
         return ''
-
 
 def _offscreen(ctl):
     """UIA IsOffscreen → 策略层三态；读不到按「未知」处理，不冒充可见。"""
@@ -397,7 +400,6 @@ def _offscreen(ctl):
     if v is None:
         return None
     return bool(v)
-
 
 @dataclass(frozen=True)
 class LiveHit:
@@ -428,7 +430,6 @@ class LiveHit:
         return (self.runtime_id, self.rect, self.control_type,
                 self.name, self.automation_id, self.class_name)
 
-
 @dataclass(frozen=True)
 class TargetSeed:
     """捕获线程重建目标所需的最小信息；不包含任何 UIA 对象。"""
@@ -439,7 +440,6 @@ class TargetSeed:
     root_hwnd: int = 0
     root_name: str = ''
 
-
 @dataclass(frozen=True)
 class RecoverSpec:
     """刷新时按上次的树路径与采集矩形重认目标；路径节点必须是纯数据行。"""
@@ -447,7 +447,6 @@ class RecoverSpec:
     path: tuple
     rect: Rect | None
     control_type: str
-
 
 def _root_of(ctl):
     """沿父链找顶层窗口；不把桌面本身当窗口。只在 COM 线程里调用。"""
@@ -473,7 +472,6 @@ def _root_of(ctl):
             continue
         cur = parent
     return cur
-
 
 def refine_to_atomic(ctl, x, y, budget=atomic.BUDGET, max_levels=atomic.MAX_LEVELS):
     """从命中元素往下走，取「包含该点」的最小不可分割控件。
@@ -507,7 +505,6 @@ def refine_to_atomic(ctl, x, y, budget=atomic.BUDGET, max_levels=atomic.MAX_LEVE
         off_of=_offscreen, rect_of=_rect)
     return best
 
-
 def resolve_point_granularity(point, rect, control_type):
     """「点 → 活元素」的唯一漏斗：命中 + 原子细化 + 粒度对齐。
 
@@ -527,7 +524,6 @@ def resolve_point_granularity(point, rect, control_type):
         return None
     ctl = refine_to_atomic(ctl, point[0], point[1])
     return same_granularity(ctl, rect, control_type)
-
 
 def probe_point(x, y, own_pid):
     """在工作线程里做一次完整探测，返回纯数据。
@@ -575,7 +571,6 @@ def probe_point(x, y, own_pid):
         valid, ours,
         '' if valid else ('本进程窗口' if ours else '没有可用的控件身份'))
 
-
 def same_granularity(ctl, rect, control_type):
     """把点到的深层元素还原成采集时的粒度；只在捕获线程里调用。"""
     if ctl is None:
@@ -600,7 +595,6 @@ def same_granularity(ctl, rect, control_type):
             cur = None
     return best
 
-
 def resolve_seed(seed):
     """在捕获线程的套间里，把坐标/粒度重建为活元素。
 
@@ -609,10 +603,8 @@ def resolve_seed(seed):
     """
     return resolve_point_granularity(seed.point, seed.rect, seed.control_type)
 
-
 _LIVE_WORKER = None
 _LIVE_LOCK = threading.Lock()
-
 
 def live_worker():
     """悬停探测专用 STA；和属性读数、复核队列彼此隔离。"""
@@ -621,7 +613,6 @@ def live_worker():
         if _LIVE_WORKER is None:
             _LIVE_WORKER = ComWorker()
         return _LIVE_WORKER
-
 
 def shutdown_live_worker():
     """关掉进程内那个共享的「实时复核」工作线程（幂等，没起过就直接返回）。
@@ -638,7 +629,6 @@ def shutdown_live_worker():
     with _LIVE_LOCK:
         if _LIVE_WORKER is worker:
             _LIVE_WORKER = None
-
 
 def taskbar_seed():
     """任务栏的纯 Win32 种子：不 import UIA、不碰 COM，启动兜底用。

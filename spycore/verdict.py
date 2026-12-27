@@ -45,6 +45,15 @@
 """
 from __future__ import annotations
 
+#: 公开面（0.3.1 起显式声明；改/删要走 README 的弃用流程）。
+__all__ = [
+    'VerdictIndex',
+    'has_area',
+    'area',
+    'pair_key',
+    'merge_off',
+]
+
 Rect = tuple[int, int, int, int]
 
 #: 裁决三态。真实节点（支链全确定可见）、镜像影子（支链上有确定
@@ -53,15 +62,13 @@ REAL = 'real'
 SHADOW = 'shadow'
 UNKNOWN = 'unknown'
 
-
 def has_area(rect):
     """矩形有面积才参与几何判定。"""
     return bool(rect) and rect[2] > rect[0] and rect[3] > rect[1]
 
-
 def area(rect):
+    """矩形面积；无面积（或空矩形）算 0，不抛错。"""
     return (rect[2] - rect[0]) * (rect[3] - rect[1]) if has_area(rect) else 0
-
 
 def _overlap_area(a, b):
     """两矩形正面积交集；不相交为 0。"""
@@ -70,7 +77,6 @@ def _overlap_area(a, b):
     if right <= left or bottom <= top:
         return 0
     return (right - left) * (bottom - top)
-
 
 def pair_key(type_, aid, name):
     """镜像配对键（判据降级链，豆包 39 节 B 例）：aid 非空 →
@@ -90,7 +96,6 @@ def pair_key(type_, aid, name):
         return (type_, name)
     return None
 
-
 def merge_off(a, b):
     """支链可见性三态合并：任一真 off → True；否则有未知 → ``None``；
     全确定可见 → False。未知不许冒充「可见孪生」。"""
@@ -99,7 +104,6 @@ def merge_off(a, b):
     if a is None or b is None:
         return None
     return False
-
 
 class VerdictIndex:
     """证据访问器 → 每节点裁决（懒计算 + 缓存）。

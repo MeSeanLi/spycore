@@ -7,13 +7,15 @@
 
 from __future__ import annotations
 
+#: 内部模块：只给库内计时用，不对外承诺。
+#: 显式空元组 = 内部模块，不算公开面，也不承诺任何名字。
+__all__ = ()
+
 import time
 from contextlib import contextmanager
 
-
 def now_ms() -> float:
     return time.perf_counter() * 1000.0
-
 
 class Metrics:
     """一次操作内的计时与计数累加器。非线程安全，只在一个线程里用。"""

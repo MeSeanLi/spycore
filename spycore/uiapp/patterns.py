@@ -17,6 +17,14 @@
 
 from __future__ import annotations
 
+#: 公开面（0.3.1 起显式声明；改/删要走 README 的弃用流程）。
+__all__ = [
+    'PATTERN_IDS',
+    'pattern_id',
+    'pattern_name',
+    'interface_name',
+]
+
 #: 展示顺序即此顺序（详情表「支持的模式」一行的排列）。
 #: 只列真会用到/真会展示的，不是全量。
 PATTERN_IDS: dict[str, int] = {
@@ -84,7 +92,6 @@ LEGACY_IACCESSIBLE = PATTERN_IDS['LegacyIAccessible']
 #: pid -> name 反查表（全量）。
 _NAME_BY_ID = {pid: name for name, pid in ALL_PATTERN_IDS.items()}
 
-
 def pattern_name(pattern_id: int) -> str:
     """PatternId -> 名字（全量反查），未知返回空串。"""
     try:
@@ -92,18 +99,15 @@ def pattern_name(pattern_id: int) -> str:
     except (TypeError, ValueError):
         return ''
 
-
 def pattern_id(name: str) -> int:
     """名字 -> PatternId（全量），未知返回 0。"""
     return ALL_PATTERN_IDS.get(str(name), 0)
-
 
 #: 名字 -> 强类型接口名。默认 ``IUIAutomation<名字>Pattern``，两个「2 代」例外。
 _IFACE_NAME = {
     'Text2': 'IUIAutomationTextPattern2',
     'Transform2': 'IUIAutomationTransformPattern2',
 }
-
 
 def interface_name(pattern_id: int) -> str:
     """PatternId -> 强类型接口名（在 ``comtypes.gen.UIAutomationClient`` 里取）。

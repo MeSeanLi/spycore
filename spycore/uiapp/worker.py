@@ -12,6 +12,10 @@ COM 对象有线程亲和性，在哪个线程创建就必须在哪个线程用�
 
 from __future__ import annotations
 
+#: 内部模块：常驻 UIA 工作线程，对外入口是 spycore.uiapi 与 spycore.uiapp.quick。
+#: 显式空元组 = 内部模块，不算公开面，也不承诺任何名字。
+__all__ = ()
+
 import queue
 import threading
 from concurrent.futures import Future
@@ -20,7 +24,6 @@ import comtypes
 
 from .runtime import Runtime, drop_thread_runtime, thread_runtime
 from .screen import pin_thread_dpi_awareness, restore_thread_dpi_awareness
-
 
 class UiaWorker:
     """一条常驻 COM 线程 + 任务队列。"""

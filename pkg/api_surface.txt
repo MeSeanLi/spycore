@@ -1,11 +1,11 @@
 [spycore] 15 个
-  COINIT_STA	value	int([x]) -> integer
+  COINIT_STA	value	int 常量 = 2
   ComJob	class	提交给 COM 线程的一次任务；Tk 只轮询 ``done``，绝不阻塞等结果。
   ComWorker	class	一条长驻线程、一次 CoInitialize：所有复核 COM 调用都在这里串行。
   LiveHit	class	一次鼠标探测的纯数据结果；生命周期只在界面手里，不带 COM 指针。
   RecoverSpec	class	刷新时按上次的树路径与采集矩形重认目标；路径节点必须是纯数据行。
   TargetSeed	class	捕获线程重建目标所需的最小信息；不包含任何 UIA 对象。
-  __version__	value	str(object='') -> str
+  __version__	value	str 常量 = '0.0.0+source'
   live_worker	function	悬停探测专用 STA；和属性读数、复核队列彼此隔离。
   probe_point	function	在工作线程里做一次完整探测，返回纯数据。
   resolve_seed	function	在捕获线程的套间里，把坐标/粒度重建为活元素。
@@ -14,11 +14,53 @@
   shutdown_verify_worker	function	关掉进程内那个共享的「复核」工作线程（幂等，没起过就直接返回）。
   taskbar_seed	function	任务栏的纯 Win32 种子：不 import UIA、不碰 COM，启动兜底用。
   verify_worker	function	全进程共用这一条复核线程（惰性创建，退出时 shutdown）。
+[spycore.atomic] 10 个
+  BUDGET	value	int 常量 = 400
+  CONTAINER_TYPES	value	frozenset 常量（17 项）
+  LABEL_TYPES	value	frozenset 常量（2 项）
+  MAX_LEVELS	value	int 常量 = 24
+  area	function	矩形面积；无面积（或空矩形）算 0，不抛错。
+  atomic_descend	function	从 ``start`` 往下走，取「包含该点」的最小不可分割节点。
+  contains_point	function	标准四边包含：``left <= x < right`` 且 ``top <= y < bottom``。
+  ensure_visible	function	终点守门：拾取结果整支「确定隐藏」时，往可见处重选。
+  has_area	function	矩形有面积才参与几何判定。
+  pair_key	function	镜像配对键（判据降级链，豆包 39 节 B 例）：aid 非空 →
+[spycore.com_runtime] 4 个
+  ComJob	class	提交给 COM 线程的一次任务；Tk 只轮询 ``done``，绝不阻塞等结果。
+  ComWorker	class	一条长驻线程、一次 CoInitialize：所有复核 COM 调用都在这里串行。
+  shutdown_verify_worker	function	关掉进程内那个共享的「复核」工作线程（幂等，没起过就直接返回）。
+  verify_worker	function	全进程共用这一条复核线程（惰性创建，退出时 shutdown）。
+[spycore.live_access] 21 个
+  ImmersiveRegionPolicy	class	沉浸界面的可信矩形策略：判定 → 撒谎检测 → 下钻 → 剔除 → 缓存。
+  LiveHit	class	一次鼠标探测的纯数据结果；生命周期只在界面手里，不带 COM 指针。
+  RecoverSpec	class	刷新时按上次的树路径与采集矩形重认目标；路径节点必须是纯数据行。
+  TargetSeed	class	捕获线程重建目标所需的最小信息；不包含任何 UIA 对象。
+  band_of	function	GetWindowBand 官方 API；失败/无句柄返回 None。
+  is_immersive_band	function	band 值 → 是否沉浸段；None（查不到）不算。
+  is_lying_rect	function	rect 覆盖大半判定基准 → 撒谎（UIA/Win32 对沉浸宿主都会这样）。
+  live_worker	function	悬停探测专用 STA；和属性读数、复核队列彼此隔离。
+  monitor_area	function	hwnd 所属显示器的像素面积；无句柄/查询失败返回 0（回退虚拟屏）。
+  probe_point	function	在工作线程里做一次完整探测，返回纯数据。
+  refine_to_atomic	function	从命中元素往下走，取「包含该点」的最小不可分割控件。
+  resolve_point_granularity	function	「点 → 活元素」的唯一漏斗：命中 + 原子细化 + 粒度对齐。
+  resolve_seed	function	在捕获线程的套间里，把坐标/粒度重建为活元素。
+  same_granularity	function	把点到的深层元素还原成采集时的粒度；只在捕获线程里调用。
+  screen_area	function	虚拟屏面积；查询失败返回 0（调用方跳过精化）。
+  shutdown_live_worker	function	关掉进程内那个共享的「实时复核」工作线程（幂等，没起过就直接返回）。
+  taskbar_seed	function	任务栏的纯 Win32 种子：不 import UIA、不碰 COM，启动兜底用。
+  trim_outlier_rects	function	剔除把并集边独占撑出的「隐形叠层」矩形，返回保留列表。
+  type_key	function	控件类型名比对键：``Window`` 与 ``WindowControl`` 视作同一类型。
+  union_rect	function	矩形并集包围盒；空集返回 None。
+  window_identity	function	hwnd 的进程代次身份 ``(pid, 进程创建 ticks)``；失败/无句柄返回 None。
+[spycore.uiapi] 3 个
+  Node	class	一个控件节点的快照。无 COM 引用，可跨线程、可序列化。
+  UiaSession	class	一个 UIA 会话 = 一条 COM 线程 + 一张句柄表。
+  build_tree	function	展开 ``root`` 的子树。
 [spycore.uiapp] 17 个
   Element	class	一个 UIA 元素的句柄。线程绑定：只在持有它的 COM 线程上使用。
   Event	class	一条事件：纯数据 + 一个只在回调内有效的元素。
   EventBus	class	一条事件线程 + 若干订阅。默认懒启动，``close()`` 收摊。
-  PROPERTY_IDS	value	dict() -> new empty dictionary
+  PROPERTY_IDS	value	dict 常量（16 项）
   Runtime	class	IUIAutomation 的唯一持有者。仅在 COM 工作线程上创建与使用。
   Subscription	class	一条订阅：``get()`` 拿事件，``close()`` 退订。可当上下文管理器用。
   UiaAccessDenied	class	权限不足：UIPI 隔离、受保护进程、管理员窗口。不要尝试绕过。
@@ -32,6 +74,23 @@
   UiaWrongThread	class	Element 在非创建线程上被使用（``SPYCORE_STRICT_THREAD=1`` 时才抛）。
   event_id_of	function	名字 / 别名 / 整数 → 事件 id。认不出来抛 ``UiaError`` 并列出可用名。
   wait_for	function	建一条临时事件总线，等一条事件，然后收摊。
+[spycore.verdict] 5 个
+  VerdictIndex	class	证据访问器 → 每节点裁决（懒计算 + 缓存）。
+  area	function	矩形面积；无面积（或空矩形）算 0，不抛错。
+  has_area	function	矩形有面积才参与几何判定。
+  merge_off	function	支链可见性三态合并：任一真 off → True；否则有未知 → ``None``；
+  pair_key	function	镜像配对键（判据降级链，豆包 39 节 B 例）：aid 非空 →
+[spycore.uiapi.cache_walk] 1 个
+  walk_cached	function	先序遍历一棵已缓存的子树。
+[spycore.uiapi.guard] 1 个
+  ProcessGuard	class	每 N 个节点检查一次目标进程是否还活着。
+[spycore.uiapi.session] 2 个
+  UiaSession	class	一个 UIA 会话 = 一条 COM 线程 + 一张句柄表。
+  element_at_point	function	「屏幕点 → 活 ``Element``」的**唯一实现**（同步、当前线程）。
+[spycore.uiapi.walk] 3 个
+  Node	class	一个控件节点的快照。无 COM 引用，可跨线程、可序列化。
+  build_tree	function	展开 ``root`` 的子树。
+  node_from	function	从一个（通常已缓存的）Element 取快照。属性读取顺序按缓存局部性排。
 [spycore.uiapp.actions] 16 个
   Action	class	Action(name, pattern, member, args)
   ActionUnsupported	class	这个元素做不了这个动作（能力边界，不是程序错误）。
@@ -81,14 +140,14 @@
   is_null_pointer	function	comtypes 把「NULL 指针」当 ValueError 抛，而不是返回 None。
   is_stale	function	元素在遍历途中失效：列表刷新、界面重建、provider 换了底层元素。
 [spycore.uiapp.events] 13 个
-  ALIASES	value	dict() -> new empty dictionary
-  EVENT_IDS	value	dict() -> new empty dictionary
-  EVENT_NAMES	value	dict() -> new empty dictionary
+  ALIASES	value	dict 常量（15 项）
+  EVENT_IDS	value	dict 常量（32 项）
+  EVENT_NAMES	value	dict 常量（32 项）
   Event	class	一条事件：纯数据 + 一个只在回调内有效的元素。
   EventBus	class	一条事件线程 + 若干订阅。默认懒启动，``close()`` 收摊。
   PendingSubscription	class	一次**还没注册完**的订阅。由 :meth:`EventBus.listen_nowait` 立刻返回。
-  SCOPES	value	dict() -> new empty dictionary
-  STRUCTURE_CHANGES	value	dict() -> new empty dictionary
+  SCOPES	value	dict 常量（4 项）
+  STRUCTURE_CHANGES	value	dict 常量（5 项）
   Subscription	class	一条订阅：``get()`` 拿事件，``close()`` 退订。可当上下文管理器用。
   event_id_of	function	名字 / 别名 / 整数 → 事件 id。认不出来抛 ``UiaError`` 并列出可用名。
   event_name_of	function	id → 名字；没登记过的 id 回 ``f'Event{id}'``。
@@ -111,7 +170,35 @@
   set_human_like	function	开关拟人轨迹，返回**改动前**的配置，便于改回来。
   virtual_screen	function	虚拟屏幕矩形 ``(left, top, width, height)`` —— 多显示器合成后的整块。
   wheel	function	滚轮：``clicks`` 正数向上/向右，负数向下/向左；一格 = 1。
-[spycore.uiapp.props] 8 个
+[spycore.uiapp.locator] 16 个
+  BAD_PLAN	value	str 常量 = 'bad_plan'
+  BUDGET	value	str 常量 = 'budget'
+  DIAG_DEPTH	value	str 常量 = 'depth'
+  DIAG_GAVE_UP	value	str 常量 = 'gave_up'
+  DIAG_INDEX	value	str 常量 = 'index'
+  LayerDiag	class	一条链上**某一层**的断点证据。
+  Level	class	一层搜索条件：控件类型 + 身份属性 + 序号 + 深度。
+  LocatorError	class	计划不合法（不是「没找到」，是「这条计划没法执行」）。
+  MISS	value	str 常量 = 'miss'
+  WalkResult	class	一次走链的结果。``reason`` 只在失败时有效（MISS / BAD_PLAN / ERROR /
+  diagnose	function	逐层走一遍，把**第一次断掉的那一层**的证据带回来。
+  find_all	function	在 ``parent`` 的子树里找这一层的全部命中（按树序）。
+  find_one	function	``foundIndex`` 那一个；拿不到返回 ``None``。
+  level_of	function	把一组**关键字条件**建成 :class:`Level`（:func:`find_one` 的便捷入口用）。
+  parse	function	把 ast 计划翻成 :class:`Level` 序列；不合法的计划抛 :class:`LocatorError`。
+  walk	function	按计划逐层搜索，返回走过的每一层命中的元素（含根层）。
+[spycore.uiapp.metrics] <内部模块，__all__ 为空>
+[spycore.uiapp.patterns] 4 个
+  PATTERN_IDS	value	dict 常量（12 项）
+  interface_name	function	PatternId -> 强类型接口名（在 ``comtypes.gen.UIAutomationClient`` 里取）。
+  pattern_id	function	名字 -> PatternId（全量），未知返回 0。
+  pattern_name	function	PatternId -> 名字（全量反查），未知返回空串。
+[spycore.uiapp.props] 13 个
+  CONTROL_TYPE_LEGACY_IDS	value	dict 常量（41 项）
+  CONTROL_TYPE_LEGACY_NAMES	value	dict 常量（41 项）
+  ELEMENT_VALUED_PIDS	value	frozenset 常量（5 项）
+  PROPERTY_IDS	value	dict 常量（16 项）
+  PROPERTY_NAME_PIDS	value	dict 常量（40 项）
   build_tree_cache_request	function	整树缓存请求的**唯一**构造点。
   control_type_id	function	标准英文名 -> 控件类型 ID；不认识的返回 0（= UIA 的「未知」）。
   control_type_legacy_name	function	控件类型 ID -> 老库拼法（``Window`` → ``WindowControl``）。
@@ -135,12 +222,17 @@
   top_level	function	一次问完顶层窗口的身份：``[{type, name, aid, class_name, runtime_id}]``。
   warmup	function	在当前线程做一次「绑定类型库 + 取桌面根」的空转，返回是否成功。
   window	function	按顶层窗口名**精确**取到**元素**（不是身份数据）；没有返回 ``None``。
+[spycore.uiapp.runtime] 3 个
+  Runtime	class	IUIAutomation 的唯一持有者。仅在 COM 工作线程上创建与使用。
+  drop_thread_runtime	function	线程退出前放掉本线程的 Runtime（CoUninitialize 之前调用）。
+  thread_runtime	function	当前线程的 Runtime：**一个 COM 线程一份**，绝不跨线程传。
 [spycore.uiapp.screen] 5 个
   contains_point	function	点是否落在虚拟屏内（左闭右开）。``bounds`` 可注入，便于回放测试。
   physical_coords	class	``with physical_coords():`` —— 在这段里读/写的坐标都是**物理像素**。
   pin_thread_dpi_awareness	function	把**当前线程**钉成 per-monitor DPI 感知，返回原上下文（失败返回 None）。
   restore_thread_dpi_awareness	function	还原 :func:`pin_thread_dpi_awareness` 之前的行为。``token`` 为 None 时不动。
   virtual_bounds	function	虚拟屏 ``(left, top, right, bottom)``：所有显示器的并集。
+[spycore.uiapp.typelib] <内部模块，__all__ 为空>
 [spycore.uiapp.wait] 8 个
   find_first	function	在 ``parent`` 下轮询查找第一个命中项；等不到抛 :class:`UiaTimeout`。
   run_with_deadline	function	在守护线程里执行 ``call()``，到点就抛 :class:`UiaTimeout` —— **硬**截止。
@@ -160,3 +252,4 @@
   rect	function	屏幕坐标 ``(left, top, right, bottom)``；取不到返回 ``None``。
   show	function	显示窗口；``restore=True`` 时连最小化一起还原。
   title	function	窗口标题（``GetWindowTextW``）。空标题返回空串。
+[spycore.uiapp.worker] <内部模块，__all__ 为空>
