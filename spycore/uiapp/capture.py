@@ -165,11 +165,16 @@ class Shot:
 
 
 def virtual_screen() -> tuple[int, int, int, int]:
-    """虚拟屏幕矩形 ``(left, top, width, height)``。"""
-    left = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
-    top = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
-    width = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN) or 1
-    height = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN) or 1
+    """虚拟屏幕矩形 ``(left, top, width, height)``（物理像素）。
+
+    ``GetSystemMetrics`` 也受线程 DPI 感知影响：不感知的线程在 125% 下会拿到
+    逻辑值（1920×1080 的屏报 1536×864），和 ``rect`` / 截图对不上。所以这里也钉一次。
+    """
+    with physical_coords():
+        left = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+        top = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+        width = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN) or 1
+        height = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN) or 1
     return left, top, width, height
 
 
@@ -244,16 +249,20 @@ def grab_window(element_or_handle) -> Shot:
     if not hwnd:
         raise ValueError('拿不到窗口句柄')
     rect = wintypes.RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-        raise OSError(f'GetWindowRect 失败（hwnd={hwnd}）')
+    # GetWindowRect 同样吃线程 DPI 感知：不钉的话 125% 下矩形的宽高是逻辑值
+    # （420×220），而 Element.rect 给的是物理值（525×275），两者对不上。
+    with physical_coords():
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            raise OSError(f'GetWindowRect 失败（hwnd={hwnd}）')
     width, height = rect.right - rect.left, rect.bottom - rect.top
     if width <= 0 or height <= 0:
         raise ValueError(f'窗口尺寸无效：{width}x{height}（最小化？hwnd={hwnd}）')
 
     def draw(dc):
-        if not user32.PrintWindow(hwnd, dc, PW_RENDERFULLCONTENT):
-            error = ctypes.get_last_error() or _ERROR_ACCESS_DENIED
-            raise OSError(error, f'PrintWindow 失败（hwnd={hwnd}）')
+        with physical_coords():
+            if not user32.PrintWindow(hwnd, dc, PW_RENDERFULLCONTENT):
+                error = ctypes.get_last_error() or _ERROR_ACCESS_DENIED
+                raise OSError(error, f'PrintWindow 失败（hwnd={hwnd}）')
 
     bgra = _capture(width, height, draw)
     return Shot(width, height, bgra, rect.left, rect.top)

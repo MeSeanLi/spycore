@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.32`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.33`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -27,10 +27,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.32/spycore-0.2.32-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.33/spycore-0.2.33-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.32-py3-none-any.whl
+pip install spycore-0.2.33-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -518,6 +518,67 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+### 0.2.33（2026-12-27）
+
+这一版不加 API，补的是**证据**：非 100% 缩放下坐标口径到底对不对。以前的结论只有 100%
+一档的实测，WorkBuddy 复核时也只跑了 100%，等于最大的一个未知项一直挂着。
+
+主屏依次改到 **125% / 150%**，同一套脚本各跑一遍，再还原 100% 复跑：
+
+| 检查项 | 100% | 125% | 150% |
+| --- | --- | --- | --- |
+| 能读到真实 DPI（不感知时会被虚拟化成 96） | 96 | **120** | **144** |
+| 整屏抓图覆盖所有屏物理并集 | 3840×1080 | 3840×1080 | 3840×1080 |
+| UIA `rect` == Win32 `GetWindowRect` | ✅ | ✅ | ✅ |
+| 抓图尺寸 == 窗口物理尺寸 | 420×220 | 525×275 | 630×330 |
+| 按钮中心按点取控件命中自己 | ✅ | ✅ | ✅ |
+| 真实点击落到按钮上（计数变化） | ✅ | ✅ | ✅ |
+| 副屏（另一块 96 DPI 屏）同口径 | ✅ | ✅（混合 DPI） | ✅（混合 DPI） |
+
+关键事实：**不感知 DPI 的进程在 125% 下会把 1920×1080 的屏报成 1536×864、DPI 报成 96**
+（150% 下报成 1280×720）。这种错位看起来一切正常，坐标却整体缩了一圈，只有拿 Win32
+物理矩形与真实点击对账才抓得到。spycore 每次读之前把调用线程钉成 per-monitor v2，
+所以任何缩放下读到的都是物理像素。
+
+复跑：`python bench/dpi_matrix.py`（改完系统缩放再跑一遍即可复验）。
+新增 `tests/test_rect_win32_live.py` 把这条口径变成真机用例（含"新线程里读"与
+"抓图尺寸对账"），换缩放值跑全量就等于复验一次。
+
+**这一版顺手抓到一个真产品缺陷**：`capture.grab_window()` 里的 `GetWindowRect` 和
+`capture.virtual_screen()` 里的 `GetSystemMetrics` 之前**没钉 DPI**——100% 下看不出来，
+125% 下它们返回逻辑值（420×220），而 `Element.rect` 给的是物理值（525×275），抓图尺寸
+与元素矩形对不上，还连带把 `find_anywhere(region=...)` 压死。现在这两处（以及
+`PrintWindow` 的绘制段）全部包进 `physical_coords()`：**截图坐标系与元素坐标系在
+任何缩放下都是同一套物理像素**。
+
+顺带修掉四处**测试假红 / 测试口径错误**（都是这轮换缩放下暴露的，不是产品缺陷）：
+
+1. `test_template_live.py` 在**模块导入时**记下靶窗 HWND，窗口中途被关掉就变成
+   `'NoneType' has no attribute 'find_first'`；改成每次用前重找，找不到就 skip。
+2. `test_events_live.py` 靠"抢靶窗前台 + UIA SetFocus"造焦点，后台进程抢不到前台时
+   `SetFocus` 是空操作，事件自然不来。现在主用例改用**本进程内两个 tk 窗口交替抢焦点**
+   （自带焦点，不依赖前台锁），SetFocus 那条单独留着、抢不到前台就 skip；
+   并且 tk 窗口必须在创建它的线程里 `destroy()`——否则 `_default_root` 被换掉，
+   后面的 GCS 配置对话框用例会报 `image "pyimageNN" does not exist`（真踩到过）。
+3. `_team/check_all.ps1` 加"靶窗自举"：跑全量前若两个靶窗不在就自己起，避免
+   "环境没开"被算成跳过、把用例数压下去（之前一轮就是这么掉到 1511 passed / 58 skipped）。
+4. 两条用例本身的口径写错了，属于"测试错、代码对"：
+   - `test_dpi.py` 两处 `assertAlmostEqual(..., places=6)` 断言 tk 的 `scaling` 精确等于
+     常量——tk 自己存这个值就有量化误差（回填 1.3333，读回 1.3346 见过），改成 `delta=0.002`，
+     真漂移是 0.1 量级，照样抓得住；
+   - `test_template_live.py::test_find_anywhere_in_region` 拿 `PrintWindow` 的截图做模板、
+     到屏幕区域 `BitBlt` 的截图里去找。100% 下两条路像素完全一致所以能过；**非 100% 缩放时
+     DPI 不感知的程序会被系统拉伸重采样**，PrintWindow 拿到的是它自己的原样内容、屏幕拿到
+     的是拉伸后的模糊图，两条路本来就不该相等。改成同一路取样（模板与待搜图都来自
+     `capture.grab(rect=...)`），这条用例才是在测 `find_anywhere` 的坐标换算，而不是测两条
+     截图链路像素是否会撞车。
+
+顺带一条做不通的路线留档：想用 `DisplayConfigSetDeviceInfo` +
+`DISPLAYCONFIG_DEVICE_INFO_{GET,SET}_SOURCE_DPI_SCALE` 直接改缩放，本机 Windows 上
+无论 header.id 填 source 还是 target、无论 GET 还是 SET，一律返回
+`ERROR_INVALID_PARAMETER (87)`——这条内部接口在本机不可用，改缩放只能走「设置」界面
+（`_team/_probe_set_scale.py` 用 spycore 自己点下拉框完成，顺带也是一次 XAML 靶测）。
+
 ### 0.2.32（2026-12-27）
 
 WorkBuddy 独立测试 0.2.31 的报告（自己建干净 venv、只用轮子 + comtypes、自己写 35 条用例、
@@ -566,7 +627,7 @@ provider 关窗后对 `ControlType` 回 `E_ACCESSDENIED (0x80070005)` 时，`wai
   `psutil>=5.9`（`uiapi/guard.py` 的崩溃盯守用它）。0.2.32 起统一按元数据说话：装轮子会带上
   `comtypes` 与 `psutil`，安装段的「要求」也按这条改了。
 
-**门禁**：源码树 1536 passed / 28 skipped / 330 subtests，`pyflakes` 干净（生成物按口径排除），干净 venv 冒烟全过。
+**门禁**：源码树 1543 passed / 28 skipped / 331 subtests，`pyflakes` 干净（生成物按口径排除），干净 venv 冒烟全过。**100% / 125% / 150% 三档各跑一遍全量，三档都是 1543 passed / 28 skipped / 331 subtests**（同一批用例、只是系统缩放不同），这条不再只是口头承诺。
 
 ### 0.2.31（2026-12-27）
 

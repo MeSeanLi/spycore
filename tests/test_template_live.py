@@ -38,7 +38,16 @@ def _find_target():
     return found[0] if found else None
 
 
-HWND = _find_target()
+
+
+def _target_or_skip(test):
+    """每次用前重找一次窗口：模块导入时记下的 HWND 可能在别处被关掉/换掉。"""
+    hwnd = _find_target()
+    if not hwnd:
+        test.skipTest(f'靶窗 {TARGET} 不在了（可能被别的用例/会话关掉）')
+    if user32.IsIconic(hwnd):
+        test.skipTest('靶窗被最小化了，PrintWindow 拿不到内容')
+    return hwnd
 
 
 def _shot_or_skip(test, hwnd):
@@ -54,16 +63,18 @@ def _shot_or_skip(test, hwnd):
         test.skipTest('PrintWindow 返回全黑（provider 未渲染）')
     return shot
 
-@unittest.skipIf(not HWND, f'没有 {TARGET} 靶窗（先跑 bench/action_target.ps1）')
 class FindOnScreenTest(unittest.TestCase):
     def test_button_found_back_on_its_rect(self):
         with quick.com_apartment():
-            window = quick.element_from_handle(HWND)
+            hwnd = _target_or_skip(self)
+            window = quick.element_from_handle(hwnd)
+            if window is None:
+                self.skipTest('靶窗元素取不到（窗口刚失效）')
             btn = window.find_first(automation_id='BTN')
             btn_rect = btn.rect
         if not btn_rect:
             self.skipTest('按钮被最小化/不可见')
-        shot = _shot_or_skip(self, HWND)
+        shot = _shot_or_skip(self, _target_or_skip(self))
         template = capture.Template.from_shot(shot, btn_rect)
         started = time.perf_counter()
         matches = capture.find_image(template, shot=shot, tolerance=4, min_score=0.98)
@@ -79,12 +90,15 @@ class FindOnScreenTest(unittest.TestCase):
         import os
         import tempfile
         with quick.com_apartment():
-            window = quick.element_from_handle(HWND)
+            hwnd = _target_or_skip(self)
+            window = quick.element_from_handle(hwnd)
+            if window is None:
+                self.skipTest('靶窗元素取不到（窗口刚失效）')
             btn = window.find_first(automation_id='BTN')
             btn_rect = btn.rect
         if not btn_rect:
             self.skipTest('按钮不可见')
-        shot = _shot_or_skip(self, HWND)
+        shot = _shot_or_skip(self, _target_or_skip(self))
         template = capture.Template.from_shot(shot, btn_rect)
         path = os.path.join(tempfile.mkdtemp(), 'btn.bmp')
         capture.save_bmp(template.to_shot(0, 0), path)
@@ -93,7 +107,7 @@ class FindOnScreenTest(unittest.TestCase):
         self.assertTrue(found, 'BMP 存盘再读回来就找不到了')
 
     def test_missing_template_returns_empty(self):
-        shot = _shot_or_skip(self, HWND)
+        shot = _shot_or_skip(self, _target_or_skip(self))
         # 造一块纯随机色（不存在于窗口里）
         width, height = 12, 8
         pixels = bytearray()
@@ -106,14 +120,20 @@ class FindOnScreenTest(unittest.TestCase):
 
     def test_find_anywhere_in_region(self):
         with quick.com_apartment():
-            window = quick.element_from_handle(HWND)
+            hwnd = _target_or_skip(self)
+            window = quick.element_from_handle(hwnd)
+            if window is None:
+                self.skipTest('靶窗元素取不到（窗口刚失效）')
             btn = window.find_first(automation_id='BTN')
             btn_rect = btn.rect
             window_rect = window.rect
         if not btn_rect or not window_rect:
             self.skipTest('窗口不可见')
-        shot = _shot_or_skip(self, HWND)
-        template = capture.Template.from_shot(shot, btn_rect)
+        # 模板必须和待搜图**同一路截图**：非 100% 缩放下，DPI 不感知的程序会被系统
+        # 拉伸重采样，PrintWindow 拿到的是它自己的原样内容、屏幕 BitBlt 拿到的是拉伸后的
+        # 模糊图，两条路的像素本来就不相等（0.2.33 在 125%/150% 下踩到）。
+        region_shot = capture.grab(rect=window_rect)
+        template = capture.Template.from_shot(region_shot, btn_rect)
         started = time.perf_counter()
         found = capture.find_anywhere(template, region=window_rect, tolerance=4,
                                       min_score=0.98)
