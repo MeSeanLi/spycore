@@ -624,6 +624,11 @@ def live_worker():
 
 
 def shutdown_live_worker():
+    """关掉进程内那个共享的「实时复核」工作线程（幂等，没起过就直接返回）。
+
+    正常收尾不必调；只有想在自己控制的地方（比如测试 tearDown、退出钩子）
+    显式收摊时才用。关掉后下次调用会重新懒启动一条。
+    """
     global _LIVE_WORKER
     with _LIVE_LOCK:
         worker = _LIVE_WORKER

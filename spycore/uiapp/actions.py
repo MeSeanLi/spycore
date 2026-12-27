@@ -22,6 +22,27 @@ from . import input as _input
 from .patterns import PATTERN_IDS
 
 
+
+
+__all__ = [
+    'Action',
+    'ActionUnsupported',
+    'action',
+    'apply',
+    'can_apply',
+    'click',
+    'close_window',
+    'collapse',
+    'expand',
+    'expand_state',
+    'get_value',
+    'is_selected',
+    'select',
+    'set_value',
+    'toggle',
+    'toggle_state',
+]
+
 class ActionUnsupported(RuntimeError):
     """这个元素做不了这个动作（能力边界，不是程序错误）。"""
 

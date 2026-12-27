@@ -43,6 +43,23 @@ _ERROR_ACCESS_DENIED = 5
 
 
 
+
+
+__all__ = [
+    'Match',
+    'Shot',
+    'Template',
+    'bmp_bytes',
+    'find_anywhere',
+    'find_anywhere_center',
+    'find_image',
+    'find_image_center',
+    'grab',
+    'grab_window',
+    'save_bmp',
+    'virtual_screen',
+]
+
 class BITMAPINFOHEADER(ctypes.Structure):
     _fields_ = [('biSize', wintypes.DWORD), ('biWidth', wintypes.LONG),
                 ('biHeight', wintypes.LONG), ('biPlanes', wintypes.WORD),

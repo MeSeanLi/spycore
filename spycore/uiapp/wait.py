@@ -24,6 +24,19 @@ ZERO_INTERVAL_MAX_SLEEP = 0.01
 _ALIVE_PID = PROPERTY_IDS['control_type']
 
 
+
+
+__all__ = [
+    'find_first',
+    'run_with_deadline',
+    'wait_change',
+    'wait_exists',
+    'wait_gone',
+    'wait_until',
+    'wait_value',
+    'window',
+]
+
 def _alive(element) -> bool:
     """元素还连得上吗。
 

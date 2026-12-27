@@ -49,6 +49,19 @@ SCOPE_SUBTREE = 7
 MODE_FULL = 1
 
 
+
+
+__all__ = [
+    'build_tree_cache_request',
+    'control_type_id',
+    'control_type_legacy_name',
+    'control_type_name',
+    'default_for',
+    'live_value',
+    'normalize',
+    'rect_size',
+]
+
 def build_tree_cache_request(uia, *, raw_view: bool = False, extra_pids=(),
                              omit_pids=()):
     """整树缓存请求的**唯一**构造点。

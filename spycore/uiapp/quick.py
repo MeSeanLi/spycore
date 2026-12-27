@@ -28,6 +28,25 @@ from .runtime import drop_thread_runtime, thread_runtime
 _DEPTH = threading.local()
 
 
+
+
+__all__ = [
+    'com_apartment',
+    'element_from_cursor',
+    'element_from_handle',
+    'element_from_point',
+    'find_top_window',
+    'focused_element',
+    'identify',
+    'peek_at_cursor',
+    'peek_at_point',
+    'root_children',
+    'root_element',
+    'top_level',
+    'warmup',
+    'window',
+]
+
 @contextlib.contextmanager
 def com_apartment():
     """在当前线程建 COM 套间，退出时还原。可嵌套（``CoInitialize`` 计数）。

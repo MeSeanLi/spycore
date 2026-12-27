@@ -27,6 +27,20 @@ SW_MAXIMIZE = 3
 WM_CLOSE = 0x0010
 
 
+
+
+__all__ = [
+    'close',
+    'foreground',
+    'hwnd_of',
+    'is_minimized',
+    'maximize',
+    'minimize',
+    'rect',
+    'show',
+    'title',
+]
+
 def _user32():
     if not sys.platform.startswith('win'):
         raise OSError('spycore.uiapp.window 只在 Windows 上可用')
@@ -56,14 +70,20 @@ def show(target, *, restore: bool = True) -> bool:
 
 
 def minimize(target) -> bool:
+    """最小化窗口（``ShowWindow(SW_MINIMIZE)``）。返回系统的布尔结果。"""
     return bool(_user32().ShowWindow(hwnd_of(target), SW_MINIMIZE))
 
 
 def maximize(target) -> bool:
+    """最大化窗口（``ShowWindow(SW_MAXIMIZE)``）。返回系统的布尔结果。"""
     return bool(_user32().ShowWindow(hwnd_of(target), SW_MAXIMIZE))
 
 
 def is_minimized(target) -> bool:
+    """窗口是否处于最小化（``IsIconic``）。
+
+    最小化的窗口在 UIA 里通常读不到子树，也点不到——先 ``show()`` 再动它。
+    """
     return bool(_user32().IsIconic(hwnd_of(target)))
 
 

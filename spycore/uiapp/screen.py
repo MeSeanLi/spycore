@@ -43,6 +43,16 @@ SM_CXVIRTUALSCREEN = 78
 SM_CYVIRTUALSCREEN = 79
 
 
+
+
+__all__ = [
+    'contains_point',
+    'physical_coords',
+    'pin_thread_dpi_awareness',
+    'restore_thread_dpi_awareness',
+    'virtual_bounds',
+]
+
 def virtual_bounds() -> tuple[int, int, int, int]:
     """虚拟屏 ``(left, top, right, bottom)``：所有显示器的并集。
 

@@ -8,6 +8,26 @@
 from __future__ import annotations
 
 
+
+
+__all__ = [
+    'UiaAccessDenied',
+    'UiaCancelled',
+    'UiaError',
+    'UiaNotFound',
+    'UiaPatternUnsupported',
+    'UiaStale',
+    'UiaTargetGone',
+    'UiaTimeout',
+    'UiaWrongThread',
+    'classify',
+    'is_element_gone',
+    'is_invalid_arg',
+    'is_no_clickable_point',
+    'is_null_pointer',
+    'is_stale',
+]
+
 class UiaError(Exception):
     """所有 UIA 层异常的基类。``hresult`` 为 None 表示不是 COM 抛出来的。"""
 

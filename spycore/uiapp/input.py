@@ -71,6 +71,27 @@ MODIFIER_KEYS = {'SHIFT': 0x10, 'CTRL': 0x11, 'CONTROL': 0x11,
                  'ALT': 0x12, 'WIN': 0x5B, 'LWIN': 0x5B, 'RWIN': 0x5C}
 
 
+
+
+__all__ = [
+    'click',
+    'click_center',
+    'cursor_pos',
+    'drag',
+    'human_like',
+    'human_like_profile',
+    'move_to',
+    'normalize',
+    'parse_keys',
+    'pixel_color',
+    'send_keys',
+    'send_text',
+    'send_vk',
+    'set_human_like',
+    'virtual_screen',
+    'wheel',
+]
+
 class _MOUSEINPUT(ctypes.Structure):
     _fields_ = [('dx', wintypes.LONG), ('dy', wintypes.LONG),
                 ('mouseData', wintypes.DWORD), ('dwFlags', wintypes.DWORD),
@@ -504,6 +525,11 @@ def send_text(text: str) -> None:
 
 
 def send_vk(vk: int) -> None:
+    """按一次虚拟键码（``0x41`` 即 A）：按下 + 抬起，不做组合键。
+
+    合成注入在某些安全策略/会话里会被系统级钩子拦掉，那种情况不是本函数
+    能绕的；要「确认键真的生效」请用 :func:`wait.wait_change` 复核界面。
+    """
     _send(_key(vk=vk), _key(vk=vk, flags=KEYEVENTF_KEYUP))
 
 

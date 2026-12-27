@@ -44,6 +44,12 @@ PID_RECT = PROPERTY_IDS['rect']
 _MISSING = object()
 
 
+
+
+__all__ = [
+    'Element',
+]
+
 def _alive(raw):
     """NULL 指针归一成 ``None``。
 

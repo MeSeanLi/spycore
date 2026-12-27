@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.34`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.3.0`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -27,10 +27,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.34/spycore-0.2.34-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.3.0/spycore-0.3.0-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.34-py3-none-any.whl
+pip install spycore-0.3.0-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -508,6 +508,36 @@ from spycore.uiapp.errors import UiaError, UiaStale, UiaNotFound, UiaPatternUnsu
 
 **这么定的理由**：包体积和多一个二进制依赖，都是「别人装不上」的直接原因；上面这些一旦重写，就等于把老包再写一遍——和「简洁、无兼容包袱」冲突。
 
+## 兼容性与弃用（0.3.0 起）
+
+**公开面是写下来的，不是猜的。** 13 个公开模块都有显式 `__all__`，共 149 个公开名字，
+清单落在 `pkg/api_surface.txt`（人读版 `pkg/API.md`，两份都是自动生成、别手改）。
+
+门禁 `tests/test_api_surface.py` 每次都会拿现算结果和快照比对：
+
+- 公开面变了而快照没更新 → **门禁红**，并打印差异；有意改面就
+  `python _team/api_surface.py` 重新生成，让这次改动出现在提交 diff 里。
+- 任何公开名字缺 docstring 首行 → 红（「每个公开 API 有文档」这条是机械检查的）。
+- 任何公开模块没有显式 `__all__` → 红。
+
+版本号语义（1.0 起承诺，0.x 阶段先照着做）：
+
+| 改动 | 版本位 |
+| --- | --- |
+| 修 bug、改内部实现、加可选参数（默认不变） | PATCH |
+| 加公开名字、加模块 | MINOR |
+| 删/改公开名字、改默认值、改语义 | MAJOR（1.x 内不做） |
+
+弃用流程（少一步都不算数）：
+
+1. 在名字的 docstring 里写「**0.x.y 起弃用，替代品是 …**」，并在调用时
+   `warnings.warn(..., DeprecationWarning)`；
+2. 至少保留**两个**小版本；
+3. 到期再删，同时更新 `pkg/api_surface.txt` 并在「版本」一节写明删了什么、替代品是谁。
+
+什么算破坏性变更（会跳 MAJOR）：删公开名字、改签名必选参数、改默认值、改返回值形状、
+改异常类型、改坐标/单位口径、把「不抛」改成「抛」（或反过来）。
+
 ## 许可
 
 Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
@@ -517,6 +547,32 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 <a id="changelog"></a>
 
 ## 版本
+
+### 0.3.0（2026-12-27）
+
+这一版是 **1.0 的第一条门槛：把公开面钉住**。以前「什么算公开 API」是隐式的——
+有的模块有 `__all__`、有的没有，等于外面能用什么靠 `dir()` 猜。
+
+**做了什么**
+
+1. 13 个公开模块全部补上**显式 `__all__`**，共 **149 个公开名字**（只算本模块自己定义的，
+   不把 import 进来的名字算成对外表面）。`element`、`quick`、`wait`、`window` 之前一个
+   `__all__` 都没有，现在是写下来的。
+2. 生成两份文件：`pkg/api_surface.txt`（机器比对用）与 `pkg/API.md`（人读版），
+   都由 `_team/api_surface.py` 从代码生成。
+3. 新增门禁 `tests/test_api_surface.py`：现算 vs 快照逐字节比对；不一致就红并打印 diff。
+   **自证过一次**：临时从 `capture.__all__` 删掉 `save_bmp`，门禁立刻红并指出
+   `- save_bmp function 存成 BMP，返回写入字节数。`；还原后三条用例全过。
+4. 补齐 4 个缺说明的公开函数（`input.send_vk`、`window.minimize` / `maximize` /
+   `is_minimized`）与 2 个模块级导出函数的 docstring——「每个公开 API 有文档」现在是
+   机械检查的，不是靠人盯。
+5. README 新增「兼容性与弃用」一节：版本位语义、弃用三步流程、什么算破坏性变更。
+
+**取数口径**（写进 `tests/api_surface_util.py` 的 docstring，免得以后争）
+
+- 「公开面」= 模块的 `__all__`；没 `__all__` 直接判红，不允许模糊。
+- 参与统计的模块表是**显式列出来**的（13 个），不靠扫描发现——避免内部模块被顺手冻结。
+- `capture` 的 `BITMAPINFOHEADER` / `BITMAPINFO` 属 ctypes 实现细节，不进公开面。
 
 ### 0.2.34（2026-12-27）
 
@@ -667,7 +723,7 @@ provider 关窗后对 `ControlType` 回 `E_ACCESSDENIED (0x80070005)` 时，`wai
   `psutil>=5.9`（`uiapi/guard.py` 的崩溃盯守用它）。0.2.32 起统一按元数据说话：装轮子会带上
   `comtypes` 与 `psutil`，安装段的「要求」也按这条改了。
 
-**门禁**：源码树 1545 passed / 30 skipped / 331 subtests，`pyflakes` 干净（生成物按口径排除），干净 venv 冒烟全过。**100% / 125% / 150% 三档各跑一遍全量，三档都是 1543 passed / 28 skipped / 331 subtests（0.2.34 提高到 1545）**（同一批用例、只是系统缩放不同），这条不再只是口头承诺。
+**门禁**：源码树 1548 passed / 30 skipped / 331 subtests，`pyflakes` 干净（生成物按口径排除），干净 venv 冒烟全过。**100% / 125% / 150% 三档各跑一遍全量，三档都是 1543 passed / 28 skipped / 331 subtests（0.2.34 提高到 1545）**（同一批用例、只是系统缩放不同），这条不再只是口头承诺。
 
 ### 0.2.31（2026-12-27）
 
