@@ -243,10 +243,12 @@
   Runtime	class	IUIAutomation 的唯一持有者。仅在 COM 工作线程上创建与使用。
   drop_thread_runtime	function	线程退出前放掉本线程的 Runtime（CoUninitialize 之前调用）。
   thread_runtime	function	当前线程的 Runtime：**一个 COM 线程一份**，绝不跨线程传。
-[spycore.uiapp.screen] 5 个
+[spycore.uiapp.screen] 7 个
   contains_point	function	点是否落在虚拟屏内（左闭右开）。``bounds`` 可注入，便于回放测试。
+  monitor_dpis	function	每块显示器的有效 DPI 列表（如 ``[96, 120]``＝主屏 100%、副屏 125%）。
   physical_coords	class	``with physical_coords():`` —— 在这段里读/写的坐标都是**物理像素**。
   pin_thread_dpi_awareness	function	把**当前线程**钉成 per-monitor DPI 感知，返回原上下文（失败返回 None）。
+  refresh_thread_dpi_state	function	丢掉本线程的 DPI 上下文缓存和「全屏是否 96 DPI」的缓存，下次判断重新采样。
   restore_thread_dpi_awareness	function	还原 :func:`pin_thread_dpi_awareness` 之前的行为。``token`` 为 None 时不动。
   virtual_bounds	function	虚拟屏 ``(left, top, right, bottom)``：所有显示器的并集。
 [spycore.uiapp.typelib] <内部模块，__all__ 为空>
