@@ -582,6 +582,13 @@ class EventBus:
 
         try:
             raw_target, scope_used = self._submit(register, timeout=timeout)
+        except TimeoutError as exc:
+            sub._closed = True
+            raise UiaError(
+                f'事件注册 {timeout:g}s 未返回。本进程第一次注册要现场造 comtypes 事件接口，'
+                f'真机常见 4.7s、机器被重活抢满时见过 76s；'
+                f'请放大 timeout=，或启动时先调 events.prewarm() 把这笔代价提前付掉',
+                op='events') from exc
         except BaseException:
             sub._closed = True
             raise
@@ -762,6 +769,31 @@ def _property_array(ids):
 
 
 # ---------------------------------------------------------------------- 便捷入口
+
+
+_PREWARM: list[float] = []
+
+
+def prewarm(timeout: float = 120.0) -> float:
+    """把本进程第一次注册事件要付的代价提前付掉。
+
+    每个进程第一次挂 handler，comtypes 要现场造事件接口的类型描述：真机常见
+    4.7 s，机器被重活抢满时见过 **76 s**；同一进程第二个订阅只要 6~12 ms。启动时先调一次，
+    后面的 ``listen`` 就都是毫秒级，也把这段耗时单独记了账（不会混进「等事件」的里程碑）。
+
+    返回本次或上次付出的毫秒数；已经预热过就直接回上次的值。做不成就原样往外抛，不静默吞掉。
+    """
+    if _PREWARM:
+        return _PREWARM[0]
+    started = time.perf_counter()
+    bus = EventBus(ready_timeout=timeout)
+    try:
+        sub = bus.listen('focus', None, maxsize=1, timeout=timeout)
+        sub.close()
+    finally:
+        bus.close()
+    _PREWARM.append((time.perf_counter() - started) * 1000)
+    return _PREWARM[0]
 
 
 def wait_for(event, target=None, *, timeout: float = 5.0, scope=None, callback=None,

@@ -14,6 +14,28 @@ import ctypes
 
 _u32 = ctypes.WinDLL('user32', use_last_error=True)
 
+# DPI 上下文两条 API 的 argtypes/restype **只在 import 时配一次**。
+# 早先写在 pin_thread_dpi_awareness() 里，每次读 rect 都要重设两遍 argtypes，
+# 而同进程 A/B 显示正是这部分让 ``rect`` 比老包慢 13%（0.153 ms vs 0.136 ms）。
+try:
+    _SET_CTX = _u32.SetThreadDpiAwarenessContext
+    _SET_CTX.argtypes = [ctypes.c_void_p]
+    _SET_CTX.restype = ctypes.c_void_p
+    _GET_CTX = _u32.GetThreadDpiAwarenessContext
+    _GET_CTX.restype = ctypes.c_void_p
+    # 判定「当前上下文等不等于目标」必须用它，不能比句柄值：真机实测
+    # GetThreadDpiAwarenessContext 回的是内部句柄（见过 34、24592），
+    # 跟 -4 这种预定义常量压根不等，直接比会把「已感知」误判成「没感知」。
+    _ARE_EQUAL = _u32.AreDpiAwarenessContextsEqual
+    _ARE_EQUAL.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    _ARE_EQUAL.restype = ctypes.c_bool
+except AttributeError:                        # Win7/8
+    _SET_CTX = _GET_CTX = _ARE_EQUAL = None
+
+#: DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 的句柄值（负数是官方约定）
+PER_MONITOR_V2 = -4
+_TARGET_CTX = ctypes.c_void_p(PER_MONITOR_V2)
+
 #: GetSystemMetrics 的虚拟屏四项（SM_XVIRTUALSCREEN…）
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
@@ -61,22 +83,31 @@ def pin_thread_dpi_awareness(context: int = -4):
 
     ``context`` 默认 -4（``DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2``）。
     """
-    try:
-        _u32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-        _u32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
-        return _u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(context))
-    except (AttributeError, OSError):        # Win7/8 没有这个 API
+    if _SET_CTX is None:                     # Win7/8 没有这个 API
         return None
+    return _SET_CTX(ctypes.c_void_p(context))
 
 
 def restore_thread_dpi_awareness(token) -> None:
     """还原 :func:`pin_thread_dpi_awareness` 之前的行为。``token`` 为 None 时不动。"""
     if not token:
         return
+    if _SET_CTX is None:
+        return
+    _SET_CTX(ctypes.c_void_p(token))
+
+
+def _at_target_context() -> bool:
+    """当前线程是不是已经是 per-monitor v2（是则 ``physical_coords`` 不必再钉）。
+
+    单独拎成函数是为了可测：测试可以把它 patch 成 False，验证「该钉的时候确实钉了」。
+    """
+    if _GET_CTX is None or _ARE_EQUAL is None:      # Win7/8
+        return False
     try:
-        _u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(token))
-    except (AttributeError, OSError):
-        pass
+        return bool(_ARE_EQUAL(_GET_CTX(), _TARGET_CTX))
+    except OSError:                                 # pragma: no cover
+        return False
 
 
 class physical_coords:
@@ -103,6 +134,12 @@ class physical_coords:
     __slots__ = ('_token',)
 
     def __enter__(self):
+        # 快路：线程已经是 per-monitor v2 就什么都不用做（``__token`` 为 0，
+        # 退出时走 no-op）。读 rect 这种高频入口因此省掉 set+restore 一对调用。
+        # 只有「当前上下文和目标不一样」才真的钉一次。
+        if _at_target_context():
+            self._token = None
+            return self
         self._token = pin_thread_dpi_awareness()
         return self
 

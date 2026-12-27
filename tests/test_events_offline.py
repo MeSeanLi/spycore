@@ -1,4 +1,4 @@
-"""事件订阅的离线契约：名字表、队列语义、回调隔离、参数校验。
+"""事件订阅的离线契约：名字表、队列语义、回调隔离、参数校验、预热与超时改写。
 
 这里**不碰 COM**：只守「不管事件从哪来，Subscription 的语义必须是这套」。
 真机投递在 ``tests/test_events_live.py``（需要靶窗，CI 不跑）。
@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from spycore.uiapp import events
 from spycore.uiapp.errors import UiaError
@@ -186,3 +187,87 @@ class PublicSurfaceTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RegistrationTimeoutTest(unittest.TestCase):
+    """注册超时必须告诉用户「为什么慢」和「怎么办」。"""
+
+    def _bus_with_timeout(self):
+        bus = events.EventBus.__new__(events.EventBus)      # 不起线程、不碰 COM
+        thread = mock.Mock()
+        thread.is_alive.return_value = True
+        bus._thread = thread
+        bus._error = None
+
+        def submit(fn, timeout=30.0):
+            raise TimeoutError()
+
+        bus._submit = submit
+        return bus
+
+    def test_bare_timeout_becomes_uiaerror_with_hint(self):
+        bus = self._bus_with_timeout()
+        with self.assertRaises(UiaError) as info:
+            bus.listen('focus', None, timeout=0.01)
+        text = str(info.exception)
+        self.assertIn('未返回', text)
+        self.assertIn('prewarm', text)          # 指引必须有名有姓，不能只报个超时
+        self.assertIn('76', text)               # 真机见过的最差值要写出来
+
+    def test_other_errors_pass_through_unchanged(self):
+        bus = self._bus_with_timeout()
+
+        def submit(fn, timeout=30.0):
+            raise UiaError('别的错', op='events')
+
+        bus._submit = submit
+        with self.assertRaises(UiaError) as info:
+            bus.listen('focus', None)
+        self.assertIn('别的错', str(info.exception))
+
+
+class PrewarmTest(unittest.TestCase):
+    def setUp(self):
+        self._saved = list(events._PREWARM)
+        events._PREWARM.clear()
+
+    def tearDown(self):
+        events._PREWARM.clear()
+        events._PREWARM.extend(self._saved)
+
+    def test_prewarm_registers_once_then_returns_cached(self):
+        made = []
+
+        class FakeSub:
+            def close(self):
+                made.append('closed')
+
+        class FakeBus:
+            def __init__(self, *, ready_timeout=30.0):
+                made.append(ready_timeout)
+                self.closed = False
+
+            def listen(self, *args, **kwargs):
+                return FakeSub()
+
+            def close(self):
+                self.closed = True
+                made.append('bus-closed')
+
+        with mock.patch.object(events, 'EventBus', FakeBus):
+            first = events.prewarm(timeout=7.5)
+            second = events.prewarm()
+        self.assertEqual(made.count(7.5), 1)          # 只建一次总线
+        self.assertEqual(made.count('closed'), 1)
+        self.assertEqual(made.count('bus-closed'), 1)
+        self.assertEqual(first, second)               # 重复调只返回上次记账
+
+    def test_prewarm_failure_propagates_and_does_not_cache(self):
+        class Boom:
+            def __init__(self, **_kwargs):
+                raise UiaError('线程没起来', op='events')
+
+        with mock.patch.object(events, 'EventBus', Boom):
+            with self.assertRaises(UiaError):
+                events.prewarm()
+        self.assertEqual(events._PREWARM, [])

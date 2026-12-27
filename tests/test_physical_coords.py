@@ -25,7 +25,8 @@ class PhysicalCoordsTest(unittest.TestCase):
         def fake_restore(token):
             calls.append(('restore', token))
 
-        with mock.patch.object(screen, 'pin_thread_dpi_awareness', fake_pin), \
+        with mock.patch.object(screen, '_at_target_context', lambda: False), \
+                mock.patch.object(screen, 'pin_thread_dpi_awareness', fake_pin), \
                 mock.patch.object(screen, 'restore_thread_dpi_awareness', fake_restore):
             with screen.physical_coords() as guard:
                 self.assertIs(guard.__class__, screen.physical_coords)
@@ -34,7 +35,8 @@ class PhysicalCoordsTest(unittest.TestCase):
 
     def test_restores_on_exception(self):
         restored = []
-        with mock.patch.object(screen, 'pin_thread_dpi_awareness', lambda **k: 'T'), \
+        with mock.patch.object(screen, '_at_target_context', lambda: False), \
+                mock.patch.object(screen, 'pin_thread_dpi_awareness', lambda **k: 'T'), \
                 mock.patch.object(screen, 'restore_thread_dpi_awareness',
                                   lambda token: restored.append(token)):
             with self.assertRaises(RuntimeError):
@@ -45,12 +47,26 @@ class PhysicalCoordsTest(unittest.TestCase):
     def test_default_context_is_per_monitor_v2(self):
         self.assertEqual(screen.physical_coords().__enter__.__self__ is not None, True)
         seen = []
-        with mock.patch.object(screen, 'pin_thread_dpi_awareness',
-                               lambda context=-4: seen.append(context) or None), \
+        with mock.patch.object(screen, '_at_target_context', lambda: False), \
+                mock.patch.object(screen, 'pin_thread_dpi_awareness',
+                                  lambda context=-4: seen.append(context) or None), \
                 mock.patch.object(screen, 'restore_thread_dpi_awareness', lambda t: None):
             with screen.physical_coords():
                 pass
         self.assertEqual(seen, [-4])
+
+    def test_skips_pin_when_thread_already_at_target(self):
+        """0.2.31 快路：线程已经是 per-monitor v2 就不再 set/restore 一对调用。"""
+        calls = []
+        with mock.patch.object(screen, '_at_target_context', lambda: True), \
+                mock.patch.object(screen, 'pin_thread_dpi_awareness',
+                                  lambda context=-4: calls.append('pin')), \
+                mock.patch.object(screen, 'restore_thread_dpi_awareness',
+                                  lambda token: calls.append(('restore', token))):
+            with screen.physical_coords() as guard:
+                self.assertIsNone(guard._token)
+        # 快路：不 pin；退出时拿 None 走 restore 的 no-op 分支（真实现里直接 return）
+        self.assertEqual(calls, [('restore', None)], '已感知线程不该真的钉一次上下文')
 
     def test_none_token_restore_is_noop(self):
         # Win7/8 没有 SetThreadDpiAwarenessContext，pin 返回 None；还原必须不炸。
@@ -61,7 +77,10 @@ class CoordinateEntriesAreWrappedTest(unittest.TestCase):
     """入口是否真的套了 ``physical_coords`` —— 用行为而非 grep 断言。"""
 
     def test_element_rect_pins(self):
-        from spycore.uiapp.element import Element
+        """0.2.31 起 rect 是「类型化直读 + 条件钉」：未感知线程必须套 physical_coords。"""
+        from types import SimpleNamespace
+
+        from spycore.uiapp import element as element_mod
 
         seen = []
 
@@ -74,11 +93,18 @@ class CoordinateEntriesAreWrappedTest(unittest.TestCase):
                 seen.append('exit')
                 return False
 
-        with mock.patch('spycore.uiapp.element.physical_coords', FakeGuard):
-            element = Element.__new__(Element)
-            with mock.patch.object(Element, '_get', lambda self, pid: (1, 2, 3, 4)):
-                self.assertEqual(element.rect, (1, 2, 3, 4))
-        self.assertEqual(seen, ['enter', 'exit'])
+        Element = element_mod.Element
+        element = Element.__new__(Element)
+        element._cache = None                       # 无子树缓存 -> 热路径
+        element._was_readable = False
+        element._raw = SimpleNamespace(
+            CurrentBoundingRectangle=SimpleNamespace(left=1, top=2, right=3, bottom=4))
+
+        with mock.patch.object(element_mod, 'physical_coords', FakeGuard), \
+                mock.patch.object(element_mod, '_at_target_context', lambda: False), \
+                mock.patch.object(Element, '_guard_thread', lambda self: None):
+            self.assertEqual(element.rect, (1, 2, 3, 4))
+        self.assertEqual(seen, ['enter', 'exit'], '未感知线程必须真钉一次')
 
     def test_cursor_pos_pins(self):
         from spycore.uiapp import input as input_mod

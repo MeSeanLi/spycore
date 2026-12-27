@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.30`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.31`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -27,10 +27,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.30/spycore-0.2.30-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.31/spycore-0.2.31-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.30-py3-none-any.whl
+pip install spycore-0.2.31-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -405,6 +405,14 @@ with quick.com_apartment():
 | 连续 10 次聚焦 | **只收到 1 条**（UIA 合并事件） |
 | 不泵消息 | 后续事件一条不来 |
 
+另外注意「**首次注册**」这笔一次性代价：每个进程第一次挂 handler，comtypes 要现场造
+事件接口的类型描述，真机常见 **4.7 s**，机器被重活抢满时见过 **76 s**（第二个订阅只要
+6~12 ms）。长但不会丢：不想第一次订阅时突然等一分钟，就在启动时先调
+
+```python
+events.prewarm()          # 返回这次付出的毫秒数；重复调只回上次的值
+```
+
 三条硬结论：
 1. **焦点事件是全局的**，`target` 必须传 `None`（UIA 只给桌面级入口），想「只听某个窗口的焦点」得自己按
    hwnd 过滤；注册慢就是慢，别放进热循环。
@@ -494,6 +502,66 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 <a id="changelog"></a>
 
 ## 版本
+
+### 0.2.31（2026-12-27）
+
+机器终于空下来的那一段，把 0.2.30 的结论全部重测了一遍，并顺手修掉唯一落后项。
+
+**1. 库级同口径 A/B（同进程逐次交替，空载窗口）**
+
+| 项 | 新栈 / 老包 | 判级 |
+| --- | --- | --- |
+| `children16`（16 个子级各读 1 属性） | **0.77x** | 领先 |
+| `rect` | 1.10x | 持平（绝对值差 11 µs） |
+| `name` / `control_type` / `children` / `clickable` / `same` / `focused` | 0.98~1.02x | 持平 |
+| `find_first_name` | 0.95x | 持平 |
+| `from_point` | 1.08x（p25~p75 1.02~1.15，跨 0.3 内） | 不可判 |
+
+`children16` 这条领先不是缓存路，而是走 walker 时的实打实优势：16 个子级逐个读一项
+属性，老包每个子级多一次往返。
+
+**2. `rect` 追平：差的不是 UIA 调用，是两段纯 Python**
+
+0.2.30 判级里 `rect` 是唯一落后项（1.13x）。逐段量下来：裸读
+`CurrentBoundingRectangle` 与库内 `rect` 之间差 31 µs，全在包装上——
+
+- 通用 `live_value` + `normalize` 的 VARIANT 往返（≈16 µs）；
+- 每次现造一个 DPI 上下文管理器，且**每次都重设 `ctypes` 的 argtypes**（≈15 µs）。
+
+三处都改了：argtypes 改 import 时配一次；线程已经是 per-monitor v2 就跳过钉上下文
+（判定用 `AreDpiAwarenessContextsEqual`，不能比句柄值——真机 `GetThreadDpiAwarenessContext`
+回的是内部句柄，见过 34、24592，跟 -4 根本不等）；无子树缓存时 `rect` 直接读类型化
+`CurrentBoundingRectangle`。剩 6 µs，落在判级「持平」区间。
+
+**3. 顺带说清两件以前的模糊结论**
+
+- 桌面名册（31 个窗口读 12 个 name）：新栈 111~114 ms，老包 88 ms，但**同一个脚本
+  连跑能差 4 倍**；`FindAll` 与 walker 两条路在本机也只差 2 ms（95.8 vs 97.5）。所以
+  名册这一项继续只给复跑脚本 `bench/root_roster_ab.py`，不给倍速。
+- 批量属性（21 子级 × 7 属性）空载复测：实时 196~205 ms → 缓存 168~182 ms
+  （0.86~0.89x），跨栈老包 194 ms —— 即缓存路比老包快约 13%，实时路与老包持平。
+
+**4. 门禁**
+
+源码树 **1515 passed / 28 skipped / 327 subtests**；`pyflakes spycore` 干净；发布树同步跑通。
+
+**5. 顺手修的一个测试假白**：按图找点的 4 条真机用例在全量跑时偶发失败 —— 别的用例把靶窗
+最小化了，`PrintWindow` 拿回全黑图，拿黑图去找按钮必然找不到。现在这类用例先看
+`IsIconic` 与截图是否全黑，环境不具备渲染条件就跳过，而不是报一个假失败。
+
+**6. 首次注册要几十秒就明说（真机踩到的坑）**
+
+干净 venv 里首次注册焦点事件，实测竟然卡了 **76 s** 才返回（同一机器平时是 4.7 s，
+第二个订阅 6~12 ms）。这不是我们的改动引起的 —— 0.2.30 的轮子同样会卡；是 comtypes 在本进程
+现场造事件接口的一次性代价。两件事：
+
+- 新增 ``events.prewarm(timeout=120.0)``：启动时先把这笔代价付掉并记账（返回毫秒数），
+  之后 ``listen`` 都是毫秒级；已预热再调只返回上次的值，失败原样往外抛。
+- ``listen`` 超时不再丢裸 ``TimeoutError``，改成带指引的 ``UiaError``：写清楚「本进程首次注册
+  要现场造接口、常见 4.7 s、最差见过 76 s」，并告诉你放大 ``timeout=`` 或先调 ``prewarm()``。
+
+闸门因此从 1515 变 **1519 passed / 28 skipped**（新增 4 条离线契约：超时改写、别的
+错原样透传、prewarm 只计账一次、prewarm 失败不缓存）。
 
 ### 0.2.30（2026-12-27）
 

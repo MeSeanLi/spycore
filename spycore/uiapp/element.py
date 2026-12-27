@@ -24,7 +24,7 @@ from .props import (EXTRA_PROPERTY_IDS, PID_IS_CONTROL_ELEMENT,
                     control_type_id, control_type_legacy_name, control_type_name,
                     default_for, live_value, normalize)
 from .runtime import SCOPE_CHILDREN, SCOPE_DESCENDANTS, Runtime
-from .screen import physical_coords
+from .screen import _at_target_context, physical_coords
 
 # 跨线程使用 Element 时是「提醒」还是「直接拒绝」。默认提醒：老代码里确有
 # 拿去做隐式 marshaling 的用法，一刀切抛异常会把它们全打断。
@@ -34,6 +34,11 @@ _STRICT_THREAD = os.environ.get('SPYCORE_STRICT_THREAD', '') in ('1', 'true', 'y
 # 一直在动的窗口（资源监视器就是）会偶发 NULL，但那不等于「没命中」。
 _NULL_ARRAY_TRIES = 3
 _NULL_ARRAY_BACKOFF = 0.02
+
+# rect 的热路径直接用 pid 常量与私有哨兵：``_get`` 每次都要走 dict 查表 +
+# normalize，对「几乎每帧都读」的矩形来说太贵（0.2.31 量到约 16µs/次）。
+PID_RECT = PROPERTY_IDS['rect']
+_MISSING = object()
 
 
 def _alive(raw):
@@ -366,10 +371,35 @@ class Element:
         UIA 会按「调用线程的 DPI 感知级别」虚拟化坐标：不感知的进程在 125%
         缩放下读到的是逻辑矩形（1.25 倍偏小），而 ``SetCursorPos`` 收物理像素。
         这里读属性时临时钉 per-monitor DPI，保证读到的矩形和点下去的像素在
-        同一个空间（代价两次 P/Invoke，实测一对 2.3µs）。100% 缩放下行为不变。
+        同一个空间。100% 缩放下行为不变。
+
+        **为什么不是一行 ``with physical_coords(): return self._get(...)``**
+        （0.2.31）：``rect`` 是最热的访问器（每次画覆盖框、每次点击取中心都读），
+        而同进程交替 A/B 显示上面这一行让 ``rect`` 比老包慢 10~13%——差额不在
+        UIA 调用，在两段纯 Python：通用 ``live_value`` + ``normalize`` 的
+        VARIANT 往返，以及每次都现造一个上下文管理器。改成：无子树缓存时直接用
+        类型化的 ``CurrentBoundingRectangle``（provider 少一次 VARIANT 包装），
+        线程已感知就跳过钉上下文。子树缓存命中时仍走 ``_get``，语义不变。
         """
-        with physical_coords():
-            return self._get(PROPERTY_IDS['rect'])
+        cache = self._cache
+        if cache is not None:
+            value = cache.get(PID_RECT, _MISSING)
+            if value is not _MISSING:
+                return value
+            return self._get(PID_RECT)          # 缓存里没有：让原逻辑去问或补
+        self._guard_thread()
+        try:
+            if _at_target_context():
+                box = self._raw.CurrentBoundingRectangle
+            else:
+                with physical_coords():
+                    box = self._raw.CurrentBoundingRectangle
+        except Exception as exc:                # noqa: BLE001
+            if is_null_pointer(exc):
+                return default_for(PID_RECT)
+            raise self._translate(exc, 'get_live', detail='rect') from exc
+        self._was_readable = True
+        return (int(box.left), int(box.top), int(box.right), int(box.bottom))
 
     @property
     def runtime_id(self) -> tuple[int, ...]:

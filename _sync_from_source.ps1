@@ -19,7 +19,7 @@ $tests = @(
     'test_physical_coords.py', 'test_semantics_028.py', 'test_deadline_028.py',
     'test_events_offline.py', 'test_events_live.py',
     'test_template_match.py', 'test_template_live.py',
-    'test_roster_cached_live.py', 'test_root_children_retry.py',
+    'test_roster_cached_live.py', 'test_root_children_retry.py', 'test_dpi_fastpath.py',
     '__init__.py'
 )
 

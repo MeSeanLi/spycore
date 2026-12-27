@@ -41,6 +41,19 @@ def _find_target():
 HWND = _find_target()
 
 
+def _shot_or_skip(test, hwnd):
+    """截靶窗；窗口被最小化或 provider 画不出内容时跳过。
+
+    真机全量跑的时候别的用例会把靶窗最小化/挪走，PrintWindow 这时可能返回全黑；
+    拿全黑图去「找按钮」必然失败 —— 那是环境不具备渲染条件，不是本包的缺陷。
+    """
+    if user32.IsIconic(hwnd):
+        test.skipTest('靶窗被最小化了，PrintWindow 拿不到内容')
+    shot = capture.grab_window(hwnd)
+    if not any(shot.bgra):
+        test.skipTest('PrintWindow 返回全黑（provider 未渲染）')
+    return shot
+
 @unittest.skipIf(not HWND, f'没有 {TARGET} 靶窗（先跑 bench/action_target.ps1）')
 class FindOnScreenTest(unittest.TestCase):
     def test_button_found_back_on_its_rect(self):
@@ -50,7 +63,7 @@ class FindOnScreenTest(unittest.TestCase):
             btn_rect = btn.rect
         if not btn_rect:
             self.skipTest('按钮被最小化/不可见')
-        shot = capture.grab_window(HWND)
+        shot = _shot_or_skip(self, HWND)
         template = capture.Template.from_shot(shot, btn_rect)
         started = time.perf_counter()
         matches = capture.find_image(template, shot=shot, tolerance=4, min_score=0.98)
@@ -71,7 +84,7 @@ class FindOnScreenTest(unittest.TestCase):
             btn_rect = btn.rect
         if not btn_rect:
             self.skipTest('按钮不可见')
-        shot = capture.grab_window(HWND)
+        shot = _shot_or_skip(self, HWND)
         template = capture.Template.from_shot(shot, btn_rect)
         path = os.path.join(tempfile.mkdtemp(), 'btn.bmp')
         capture.save_bmp(template.to_shot(0, 0), path)
@@ -80,7 +93,7 @@ class FindOnScreenTest(unittest.TestCase):
         self.assertTrue(found, 'BMP 存盘再读回来就找不到了')
 
     def test_missing_template_returns_empty(self):
-        shot = capture.grab_window(HWND)
+        shot = _shot_or_skip(self, HWND)
         # 造一块纯随机色（不存在于窗口里）
         width, height = 12, 8
         pixels = bytearray()
@@ -99,7 +112,7 @@ class FindOnScreenTest(unittest.TestCase):
             window_rect = window.rect
         if not btn_rect or not window_rect:
             self.skipTest('窗口不可见')
-        shot = capture.grab_window(HWND)
+        shot = _shot_or_skip(self, HWND)
         template = capture.Template.from_shot(shot, btn_rect)
         started = time.perf_counter()
         found = capture.find_anywhere(template, region=window_rect, tolerance=4,
