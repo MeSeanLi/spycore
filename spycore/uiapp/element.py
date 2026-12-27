@@ -16,7 +16,7 @@ import threading
 import time
 import warnings
 
-from .errors import (UiaAccessDenied, UiaError, UiaPatternUnsupported, UiaStale,
+from .errors import (UiaAccessDenied, UiaError, UiaPatternUnsupported, UiaStale, is_invalid_arg,
                      UiaWrongThread, classify, is_no_clickable_point, is_null_pointer)
 from .patterns import PATTERN_IDS, interface_name, pattern_id as pattern_id_of
 from .props import (EXTRA_PROPERTY_IDS, PID_IS_CONTROL_ELEMENT,
@@ -37,6 +37,9 @@ _NULL_ARRAY_BACKOFF = 0.02
 
 # rect 的热路径直接用 pid 常量与私有哨兵：``_get`` 每次都要走 dict 查表 +
 # normalize，对「几乎每帧都读」的矩形来说太贵（0.2.31 量到约 16µs/次）。
+#: 读属性时对 E_INVALIDARG 的有界重试次数（含首次）。
+INVALID_ARG_ATTEMPTS = 3
+
 PID_RECT = PROPERTY_IDS['rect']
 _MISSING = object()
 
@@ -320,12 +323,29 @@ class Element:
     def _read_live(self, pid: int):
         """绕开缓存现问一次 provider。缓存未命中的那几项走这里。"""
         self._guard_thread()
-        try:
-            value = normalize(pid, live_value(self._raw, pid))
-        except Exception as exc:              # noqa: BLE001
-            if is_null_pointer(exc):
-                return default_for(pid)
-            raise self._translate(exc, 'get_live', detail=f'pid={pid}') from exc
+        attempts = INVALID_ARG_ATTEMPTS
+        while True:
+            attempts -= 1
+            try:
+                value = normalize(pid, live_value(self._raw, pid))
+                break
+            except Exception as exc:          # noqa: BLE001
+                if is_null_pointer(exc):
+                    return default_for(pid)
+                if attempts > 0 and is_invalid_arg(exc):
+                    # E_INVALIDARG 有两种：真不支持（重试也没用）和并发竞态
+                    # （多线程同时问桌面根 provider 时的瞬时错，紧接着再要就成功）。
+                    # 这里只做**有界**重试，仍然失败就照原样翻译往外抛，
+                    # 绝不把「真不支持」改写成正常值（WorkBuddy 独立测试 H02）。
+                    continue
+                detail = f'pid={pid}'
+                if is_invalid_arg(exc):
+                    # 重试三次仍是 E_INVALIDARG 的两种真原因，写进消息里比留一个
+                    # 裸 HRESULT 有用：要么这项属性 provider 不支持，要么这条
+                    # **新建的 STA 线程**当场读不动桌面 provider（窗口站/套间状态），
+                    # 后者换线程（用长驻线程重试）才有效，在本线程重读多少次都一样。
+                    detail += '（属性不支持，或新建线程首读桌面 provider 的瞬时故障；换长驻线程重试）'
+                raise self._translate(exc, 'get_live', detail=detail) from exc
         self._was_readable = True             # 读到过一次：出错归因时算「以前可达」
         return value
 

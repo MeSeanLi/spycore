@@ -20,6 +20,9 @@ from spycore.uiapp import actions, events, quick
 from spycore.uiapp.errors import UiaTimeout
 
 TARGET = 'spycore-action-target'
+# 注册超时给宽：本机常年有别的会话在跑（训练/WorkBuddy），首次注册实测 0.3~49 s 都见过，
+# 默认 30 s 的 API 口径照旧，测试自己放宽到 180 s，免得把「机器忙」报成「事件坏了」。
+_REGISTER_TIMEOUT = 180.0
 user32 = ctypes.WinDLL('user32', use_last_error=True)
 
 
@@ -62,7 +65,7 @@ class FocusEventTest(unittest.TestCase):
 
     def test_focus_event_arrives(self):
         btn, edt = self._controls()
-        sub = self.bus.listen('FocusChanged')
+        sub = self.bus.listen('FocusChanged', timeout=_REGISTER_TIMEOUT)
         try:
             with quick.com_apartment():
                 actions._focus(edt)
@@ -83,7 +86,7 @@ class FocusEventTest(unittest.TestCase):
 
     def test_unsubscribe_stops_events(self):
         btn, edt = self._controls()
-        sub = self.bus.listen('FocusChanged')
+        sub = self.bus.listen('FocusChanged', timeout=_REGISTER_TIMEOUT)
         with quick.com_apartment():
             actions._focus(edt)
         time.sleep(0.3)

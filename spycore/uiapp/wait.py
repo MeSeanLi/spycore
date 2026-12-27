@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 
-from .errors import UiaError, UiaTimeout, is_stale
+from .errors import UiaError, UiaTimeout, classify, is_stale
 from .props import PROPERTY_IDS, live_value
 
 #: 紧凑轮询（``interval=0``）轮空多少次后开始退避，以及退避两档的睡眠时长。
@@ -33,11 +33,27 @@ def _alive(element) -> bool:
     让上层以为控件消失了，从而去重建整棵树，代价远大于报错。
     """
     try:
-        live_value(element.raw, _ALIVE_PID)
+        try:
+            reader = element._read_live
+        except AttributeError:              # 鸭子类型的替身对象：退回裸读
+            reader = None
+        if reader is not None:
+            # 走 Element 自己的读路径：那里已经把 E_ACCESSDENIED 的反向探测
+            # （_looks_dead）、失效判定和 HRESULT 翻译都做完了。绕开它直接读
+            # raw 会把裸 COMError 漏给调用方（WorkBuddy 独立测试 0.2.31 的 G02b：
+            # wait_gone 抛 _ctypes.COMError -2147484891，而同元素读 name 正确抛 UiaStale）。
+            reader(_ALIVE_PID)
+        else:
+            live_value(element.raw, _ALIVE_PID)
     except UiaError as exc:
         if is_stale(exc):
             return False
         raise
+    except Exception as exc:                 # noqa: BLE001 - 兜底：任何裸 COM 异常都要翻译
+        translated = classify(exc, op='wait', detail='探测元素是否还活着（ControlType）')
+        if is_stale(translated):
+            return False
+        raise translated from exc
     return True
 
 

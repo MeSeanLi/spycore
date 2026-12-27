@@ -140,6 +140,24 @@ def is_null_pointer(exc: BaseException) -> bool:
             and str(exc).strip().startswith('NULL COM pointer access'))
 
 
+def is_invalid_arg(exc: BaseException) -> bool:
+    """``E_INVALIDARG (0x80070057)`` —— provider 说「这个参数不对」。
+
+    两种完全不同的来源，必须分开看：
+
+    * **真不支持**：读一个 provider 没有的属性、给不认识的 Pattern id，
+      重试多少次都一样，属于正常失败路径。
+    * **并发竞态**：多线程同时向桌面根 provider 要属性时，它偶尔回这条
+      （WorkBuddy 独立测试 0.2.31 的 H02：``warmup()`` 后 4 线程读桌面根
+      ``ControlType`` 偶发 ``UiaError(0x80070057)``，12 次里 1~6 次）。同一次
+      调用紧接着再要一遍通常就成功 —— 这是瞬时的，不是语义错误。
+
+    所以这条判据只用来触发**有界重试**（见 ``Element._read_live``），
+    不许拿它把失败改写成正常值。
+    """
+    return _hresult_of(exc) == -2147024809 or _hresult_of(exc) == 0x80070057
+
+
 def is_element_gone(exc: BaseException) -> bool:
     """**探针型**入口用：这个元素/句柄已经拿不到了，应当回 ``None`` 而不是抛。
 

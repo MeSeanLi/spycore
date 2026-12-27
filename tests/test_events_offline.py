@@ -185,6 +185,19 @@ class PublicSurfaceTest(unittest.TestCase):
         self.assertEqual(events.STRUCTURE_CHANGES[4], 'SubtreeCreated')
 
 
+class PrewarmSurface(unittest.TestCase):
+    """prewarm 是公开入口（0.2.32 补进 __all__，WorkBuddy D05 点名过）。"""
+
+    def test_in_dunder_all(self):
+        from spycore.uiapp import events
+        self.assertIn('prewarm', events.__all__)
+
+    def test_callable_and_returns_float(self):
+        from spycore.uiapp import events
+        self.assertTrue(callable(events.prewarm))
+        self.assertEqual(events.prewarm.__defaults__, (120.0,))
+
+
 if __name__ == '__main__':
     unittest.main()
 

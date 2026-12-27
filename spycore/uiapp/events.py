@@ -549,7 +549,7 @@ class EventBus:
         return self._error
 
     def listen(self, event='FocusChanged', target=None, *, scope=None, callback=None,
-               properties=None, maxsize: int = 0, timeout: float = 30.0) -> Subscription:
+               properties=None, maxsize: int = 0, timeout: float = 120.0) -> Subscription:
         """订阅一个事件，返回 :class:`Subscription`。
 
         ``event`` 名字（``'FocusChanged'`` / ``'Invoke'`` / …）、别名或整数 id。
@@ -585,9 +585,10 @@ class EventBus:
         except TimeoutError as exc:
             sub._closed = True
             raise UiaError(
-                f'事件注册 {timeout:g}s 未返回。本进程第一次注册要现场造 comtypes 事件接口，'
-                f'真机常见 4.7s、机器被重活抢满时见过 76s；'
-                f'请放大 timeout=，或启动时先调 events.prewarm() 把这笔代价提前付掉',
+                f'事件注册 {timeout:g}s 未返回。本进程第一次注册要现造 comtypes 事件接口，'
+                f'机器忙时更久（0.2.32 实测 0.3~49 s，第二次也可能几秒；类型库已随包带，'
+                f'0.2.31 之前那种 76 s 的现场生成没有了）。调大 timeout=，'
+                f'或用 events.prewarm() 把它记到启动账上',
                 op='events') from exc
         except BaseException:
             sub._closed = True
@@ -775,13 +776,29 @@ _PREWARM: list[float] = []
 
 
 def prewarm(timeout: float = 120.0) -> float:
-    """把本进程第一次注册事件要付的代价提前付掉。
+    """把本进程「第一次注册事件」的固定开销提前付掉，并把这笔账单独记下来。
 
-    每个进程第一次挂 handler，comtypes 要现场造事件接口的类型描述：真机常见
-    4.7 s，机器被重活抢满时见过 **76 s**；同一进程第二个订阅只要 6~12 ms。启动时先调一次，
-    后面的 ``listen`` 就都是毫秒级，也把这段耗时单独记了账（不会混进「等事件」的里程碑）。
+    **它不承诺「预热之后 listen 就是毫秒级」**（0.2.31 的 docstring 这么写过，
+    被 WorkBuddy 独立测试的 D05 打了回来，0.2.32 按实测改正）：
 
-    返回本次或上次付出的毫秒数；已经预热过就直接回上次的值。做不成就原样往外抛，不静默吞掉。
+    ======================  ==========================================
+    口径                    实测（0.2.32，同一台机器反复跑）
+    ======================  ==========================================
+    首次 listen / prewarm    **0.3 s ~ 49 s**，多数在 0.3~3.5 s
+    同进程第二次 listen      0.1~1.2 s
+    先 prewarm 再 listen    方向不稳定：有时 4.7 s → 0.3 s，有时 0.8 s → 2.8 s
+    ======================  ==========================================
+
+    结论按最保守的说法：这笔一次性开销**主要由机器负载决定**，prewarm 只能把其中
+    **一部分**搬到启动时，剩下那部分跟着每次建总线/建 handler 走，预热省不掉；
+    两次跑出来的方向还会相反。所以别把 prewarm 当加速手段 —— 它的用途只有一个：
+    启动时把这段耗时**记到账上**，不让它混进「等事件」的里程碑里。
+
+    0.2.31 之前见过的 76 s 首次注册，主因是 comtypes 现场生成 UIA 类型库；
+    0.2.32 起类型库随包带（见 :mod:`.typelib`），那条路已经堵上，但「机器忙就慢」
+    堵不掉 —— 长任务请自己放大 ``timeout=``。
+
+    返回本次或上次付出的毫秒数；已经预热过就直接回上次的值。做不成就原样往外抛。
     """
     if _PREWARM:
         return _PREWARM[0]
@@ -832,5 +849,6 @@ def wait_for(event, target=None, *, timeout: float = 5.0, scope=None, callback=N
 
 __all__ = [
     'ALIASES', 'EVENT_IDS', 'EVENT_NAMES', 'Event', 'EventBus', 'SCOPES',
-    'STRUCTURE_CHANGES', 'Subscription', 'event_id_of', 'event_name_of', 'wait_for',
+    'STRUCTURE_CHANGES', 'Subscription', 'event_id_of', 'event_name_of', 'prewarm',
+    'wait_for',
 ]

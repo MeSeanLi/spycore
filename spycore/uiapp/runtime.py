@@ -3,10 +3,10 @@
 只做三件事：把 ``UIAutomationCore`` 类型库绑上来、持有唯一的 ``IUIAutomation``、
 提供复用的缓存请求与条件工厂。所有对象都是**线程绑定**的，只在工作线程里用。
 
-类型库生成说明：``GetModule`` 首次调用会在
-``%LOCALAPPDATA%\\Temp\\comtypes_cache`` 现场生成 ``comtypes/gen/UIAutomationClient.py``。
-打包时必须把生成物 vendor 进仓库，否则装到别的机器上会在运行期现场编译，
-目标机 Temp 不可写就直接崩。
+类型库说明（0.2.32）：生成物已经随包带在 ``spycore/uiapp/_typelib/``，
+绑定顺序是「comtypes.gen 里已有 → 用包内那份 → 最后才现场生成」。现场生成
+要在 ``%TEMP%`` 编译三份 ``.py``，冷机实测 64.8~90.5 秒、且 Temp 不可写就崩
+（WorkBuddy 独立测试 0.2.31 的 D 项），所以它只是最后的退路。见 :mod:`.typelib`。
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import threading
 
 import comtypes.client as cc
 
+from . import typelib
 from .props import PROPERTY_IDS, build_tree_cache_request
 
 #: TreeScope 常量（UIAutomationClient 里的枚举值）
@@ -58,8 +59,9 @@ class Runtime:
         with _BIND_LOCK:
             if self._uia is not None:
                 return
-            cc.GetModule('UIAutomationCore.dll')
-            import comtypes.gen.UIAutomationClient as uia_mod  # 类型库生成后才能导入
+            if typelib.ensure() == 'generated':
+                cc.GetModule('UIAutomationCore.dll')
+            import comtypes.gen.UIAutomationClient as uia_mod  # 类型库就绪后才能导入
 
             self._uia_mod = uia_mod
             self._uia = cc.CreateObject(uia_mod.CUIAutomation, interface=uia_mod.IUIAutomation)

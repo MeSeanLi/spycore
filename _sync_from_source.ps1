@@ -20,6 +20,7 @@ $tests = @(
     'test_events_offline.py', 'test_events_live.py',
     'test_template_match.py', 'test_template_live.py',
     'test_roster_cached_live.py', 'test_root_children_retry.py', 'test_dpi_fastpath.py',
+    'test_typelib_vendor.py', 'test_invalid_arg_retry.py', 'test_wait_dead_element.py',
     '__init__.py'
 )
 

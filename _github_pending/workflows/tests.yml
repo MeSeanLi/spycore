@@ -16,7 +16,14 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install --upgrade pip pyflakes
-      - run: python -m pyflakes spycore
+      # spycore/uiapp/_typelib 是 comtypes 生成的类型库（约 30 万字节量产代码），
+      # 手改会被下一次重生成覆盖：不 lint，但由 tests/test_typelib_vendor.py 真加载守着。
+      - shell: pwsh
+        run: |
+          $files = Get-ChildItem spycore -Recurse -Filter *.py |
+            Where-Object { $_.FullName -notmatch '[\\/]_typelib[\\/]' } |
+            ForEach-Object { $_.FullName }
+          python -m pyflakes $files
 
   tests:
     name: pytest (${{ matrix.python }})

@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.2.31`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.2.32`，API 仍在收敛。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -27,15 +27,15 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.31/spycore-0.2.31-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.2.32/spycore-0.2.32-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.2.31-py3-none-any.whl
+pip install spycore-0.2.32-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
 
-要求：Windows 10/11、Python ≥ 3.10、`comtypes ≥ 1.4`、`psutil ≥ 5.9`。注意 Python 3.14 的 venv 默认不带 `setuptools`，从源码装/打轮子请用另有 setuptools 的解释器。
+要求：Windows 10/11、Python ≥ 3.10、`comtypes ≥ 1.4`、`psutil ≥ 5.9`（0.2.32 起轮子里带 UIA 类型库，首次使用不再现场生成）。注意 Python 3.14 的 venv 默认不带 `setuptools`，从源码装/打轮子请用另有 setuptools 的解释器。
 
 ## 从 `uiautomation` 迁过来
 
@@ -391,6 +391,9 @@ with quick.com_apartment():
 - 事件名用字符串（`'focus'`、`'invoke'`、`'property'`、`'structure'`、`'window_opened'`…共 30 个），
   也可以用 UIA 的整数 id；`events.EVENT_IDS` 是完整对照表。
 - `target` 传 `Element` 就只听它（含子树），传 `None` 听整个桌面。
+- 属性/结构事件优先把 `Element` 传给 `target`（按 element 级 + 精确属性订阅，实测最稳）；
+  只给窗口 hwnd 时按该窗口子树订阅，窗口自身标题变化这类事件可能漏收——0.2.32 实测：
+  同一窗口，传 element 收得到 `name` 变化，传 hwnd 收不到。
 - `Element` 不能跨线程，所以 target 在注册时被压成纯数据（hwnd/automation_id/name/control_type），
   事件线程里再重新解析回元素。
 
@@ -405,9 +408,21 @@ with quick.com_apartment():
 | 连续 10 次聚焦 | **只收到 1 条**（UIA 合并事件） |
 | 不泵消息 | 后续事件一条不来 |
 
-另外注意「**首次注册**」这笔一次性代价：每个进程第一次挂 handler，comtypes 要现场造
-事件接口的类型描述，真机常见 **4.7 s**，机器被重活抢满时见过 **76 s**（第二个订阅只要
-6~12 ms）。长但不会丢：不想第一次订阅时突然等一分钟，就在启动时先调
+另外注意「**首次注册**」这笔一次性代价。0.2.32 把 UIA 类型库随包带之后，实测长这样
+（同机、机器非空载，两只独立进程各跑一遍）：
+
+| 口径 | 实测（同一台机器，反复跑） |
+|---|---|
+| 首次 `listen` / `prewarm` | **0.3 s ~ 49 s**，多数落在 0.3~3.5 s |
+| 同进程第二次 `listen` | 0.1~1.2 s |
+| 先 `prewarm()` 再 `listen` | 方向不稳定：有时 4.7 s → 0.3 s，有时 0.8 s → 2.8 s |
+
+结论按最保守的说法写：**这笔一次性开销主要由机器负载决定，`prewarm` 只能搬走其中一部分**，
+剩下那部分跟着每次建总线/建 handler 走，预热省不掉。0.2.31 之前见过的 76 s 首次注册，
+主因是 comtypes 现场生成类型库，那条路 0.2.32 已经堵上（包内带类型库），但「机器忙就慢」
+这件事堵不掉 —— 所以 `listen` 的默认超时从 30 s 抬到 **120 s**（注册是配置类调用，等久点比报错好），再长请自己放大 `timeout=`。
+
+`prewarm` 的用途就一个：启动时把这笔耗时**记到账上**，不让它混进「等事件」的里程碑。
 
 ```python
 events.prewarm()          # 返回这次付出的毫秒数；重复调只回上次的值
@@ -502,6 +517,56 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 <a id="changelog"></a>
 
 ## 版本
+
+### 0.2.32（2026-12-27）
+
+WorkBuddy 独立测试 0.2.31 的报告（自己建干净 venv、只用轮子 + comtypes、自己写 35 条用例、
+不引用我方 1519 条门禁）：**30 通过 / 5 失败**。这一版把它点名的三件事修掉，并改正两处我们
+自己写错的口径。
+
+**1. 关窗后的 `wait` 不再漏裸 `COMError`（G02b，真缺陷）**
+
+provider 关窗后对 `ControlType` 回 `E_ACCESSDENIED (0x80070005)` 时，`wait_gone` 冒出来的是
+`_ctypes.COMError(-2147024891)`，而同元素读 `name` 正确抛 `UiaStale` —— 同一种失效两种异常，
+调用方没法统一处理。修法是把 `wait._alive` 接回 `Element._read_live`：失效判定、
+`E_ACCESSDENIED` 反向探测、HRESULT 翻译都在那一条路上，`wait` 不再有自己的旁路。
+`wait_exists` / `wait_gone` / `wait_until` / `run_with_deadline` 一起受益。
+
+**2. `E_INVALIDARG` 有界重试（H02，部分解决）**
+
+多线程冷启动时读桌面根偶发 `0x80070057`。这一版做了两件事，并且**如实说明只解决了一半**：
+
+- `Element._read_live` 对 `E_INVALIDARG` 做 3 次有界重试 —— 真·竞态能救回来，
+  「provider 不支持这项属性」重试三次照抛，不洗白；
+- 重试用尽时把两种真原因写进消息：`pid=30003（属性不支持，或新建线程首读桌面 provider 的
+  瞬时故障；换长驻线程重试）`，而不是留一个裸 HRESULT。
+
+**没解决的部分**（五支探针的结论，都留在仓库外的复现脚本里）：失败只在「每轮新建 6 条 STA
+线程、只读一次就退出」的口径下出现（60 轮 × 6 线程，多次跑出来 2~64 次失败），而 6 条**复用**
+线程连读 180 次是 0 失败；同一线程里连换两个新根、甚至 `CoUninitialize` + `CoInitialize`
+重开套间都救不回来（0/3 救回）。也就是说坏的是那条**新建线程的套间**，不是根指针，
+不是我们能从库内修好的东西。所以这一版给的是：重试 + 可诊断消息 + 明确契约 ——
+**每条 COM 线程要长驻，别每次调用新建一条**。
+
+**3. UIA 类型库随包带（D 项，部署风险）**
+
+以前靠 `comtypes.client.GetModule('UIAutomationCore.dll')` 在运行期现场生成三份 `.py` 到
+`%TEMP%\comtypes_cache`：冷机实测 **64.8~90.5 s**，且目标机 `%TEMP%` 不可写就直接崩
+（`runtime.py` 的注释早就写着「打包时必须 vendor」，一直没做）。这一版把生成物放进
+`spycore/uiapp/_typelib/`，绑定顺序变成「`comtypes.gen` 里已有 → 用包内那份 → 最后才现场生成」，
+包内那份注册进 `sys.modules`（不写 Temp）。守卫是 `tests/test_typelib_vendor.py`：三个文件
+真在包里、能独立加载、把 `GetModule` 打成必抛也照样能取到桌面根。生成物不参与 lint（手改会被
+下一次重生成覆盖），这一点在 `_team/check_all.ps1` 与 CI 里都写了原因。
+
+**4. 两处自查口径改正**
+
+- `events.prewarm` 原来写「预热之后 `listen` 就都是毫秒级」——测不出来，按上表改成
+  「只能搬走一部分」；顺手补进 `events.__all__`（WB 点名：文档里有、`__all__` 里没有）。
+- **依赖口径**：以前发版说明里写「轮子零第三方依赖，只需要 comtypes」，而元数据里还有
+  `psutil>=5.9`（`uiapi/guard.py` 的崩溃盯守用它）。0.2.32 起统一按元数据说话：装轮子会带上
+  `comtypes` 与 `psutil`，安装段的「要求」也按这条改了。
+
+**门禁**：源码树 1536 passed / 28 skipped / 330 subtests，`pyflakes` 干净（生成物按口径排除），干净 venv 冒烟全过。
 
 ### 0.2.31（2026-12-27）
 

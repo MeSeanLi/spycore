@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spycore"
-version = "0.2.31"
+version = "0.2.32"
 description = "Fast, self-managed Windows UI Automation layer for Python (direct IUIAutomation, no wrapper package)"
 readme = "pkg/README.md"
 requires-python = ">=3.10"
@@ -33,6 +33,7 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Software Development :: Testing",
   "Topic :: Software Development :: User Interfaces",
   "Topic :: Software Development :: Libraries :: Python Modules",
@@ -56,4 +57,10 @@ include = ["spycore", "spycore.*"]
 
 # PEP 561：spycore/py.typed 要真的进轮子，否则「标了 Typed 但类型不可见」。
 [tool.setuptools.package-data]
-spycore = ["py.typed"]
+spycore = [
+  "py.typed",
+  # 随包的 UIA 类型库生成物（comtypes 现场生成的结果）。不打进轮子的话，
+  # 装到没有 comtypes 缓存的机器上会退回现场编译：冷机 64.8~90.5 秒，
+  # 且目标机 %TEMP% 不可写就直接失败（WorkBuddy 独立测试 0.2.31 的 D 项）。
+  "uiapp/_typelib/*.py",
+]
