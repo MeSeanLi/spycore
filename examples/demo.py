@@ -71,6 +71,7 @@ def main(argv):
             first = kids[0]
             print('首个子的属性: name=%r type=%r rect=%s enabled=%s'
                   % (first.name, first.control_type_name, first.rect, first.is_enabled))
+    print('OK')
     return 0
 
 

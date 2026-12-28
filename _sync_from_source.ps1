@@ -23,6 +23,7 @@ $tests = @(
     'test_typelib_vendor.py', 'test_invalid_arg_retry.py', 'test_wait_dead_element.py',
     'test_rect_win32_live.py', 'test_api_surface.py', 'api_surface_util.py',
     'test_typelib_cache.py', 'test_lazy_entry.py',
+    'test_examples_run.py', 'test_api_docs_coverage.py',
     '__init__.py'
 )
 
@@ -33,6 +34,9 @@ Copy-Item "$src\pyproject.toml" "$dst\pyproject.toml" -Force
 # CI 工作流：发布仓库要能自己在 GitHub 上跑门禁（0.2.28 起）
 New-Item -ItemType Directory -Force -Path "$dst\.github\workflows" | Out-Null
 Copy-Item "$src\.github\workflows\tests.yml" "$dst\.github\workflows\tests.yml" -Force
+Copy-Item "$src\MANIFEST.in" "$dst\MANIFEST.in" -Force
+# 可直接运行的示例：sdist 与仓库都要有（README「直接能跑的示例」章）
+robocopy "$src\examples" "$dst\examples" *.py /NFL /NDL /NJH /NJS /XX | Out-Null
 Copy-Item "$src\pkg\README.md" "$dst\README.md" -Force
 Copy-Item "$src\pkg\MIGRATION.md" "$dst\MIGRATION.md" -Force
 New-Item -ItemType Directory -Force -Path "$dst\pkg" | Out-Null

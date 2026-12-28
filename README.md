@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.5.0`，API 已冻结（全包扫描，28 个模块 / 229 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.6.0`，API 已冻结（全包扫描，28 个模块 / 229 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -27,10 +27,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.5.0/spycore-0.5.0-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.6.0/spycore-0.6.0-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.5.0-py3-none-any.whl
+pip install spycore-0.6.0-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -64,6 +64,29 @@ with com_apartment():                      # 建 COM 套间，退出自动还原
 ```
 
 `pkg/examples/demo.py`（源码树内，不打进 wheel）是一个只用 spycore、不 import 任何产品代码的完整例子。
+
+## 直接能跑的示例（`examples/`）
+
+九个示例，**每一个都能当场执行**，缺环境的会打印 `SKIP` 再退 0（不算失败）。
+门禁 `tests/test_examples_run.py` 每次都真跑一遍——示例腐烂得比代码快，不跑就会变成谎话。
+
+```powershell
+python examples\01_hello_uia.py
+```
+
+| 文件 | 教你什么 | 依赖 |
+|---|---|---|
+| `01_hello_uia.py` | 最小自检：`warmup()` + 读桌面根 | 无 |
+| `02_top_windows.py` | 40 ms 看清桌面上有哪些顶层窗口（纯数据） | 无 |
+| `03_find_window.py` | 按标题拿**元素**，读矩形/子级/可点中心 | 无 |
+| `04_walk_tree.py` | 整树快照 `build_tree` → 纯数据树，可跨线程 | 无 |
+| `05_actions.py` | 动作层：能走 Pattern 就走，不行才退坐标点击 | `bench\action_target.ps1` |
+| `06_wait.py` | 等待原语；注意 `wait_until` 返回**判定结果**、`wait_change/wait_value` 返回秒数 | 无 |
+| `07_events.py` | 事件：先 `prewarm()` 付掉首注册开销，再 `listen_nowait` | 无 |
+| `08_capture_template.py` | 截图 + 按图找点，用「自匹配」（命中必须是 1.0 分）自校验 | 无 |
+| `09_point_probe.py` | 屏幕点 → 元素；顺带打印每块屏 DPI 与虚拟屏 | 无 |
+| `demo.py`（`pkg/examples/`） | 老示例：找个窗口、建树、打印后代 | 窗口标题存在 |
+
 
 ## API 速览
 
@@ -678,6 +701,17 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 <a id="changelog"></a>
 
 ## 版本
+
+### 0.6.0（2026-12-28）
+
+主题：**文档与分发**——把「示例能直接跑」「源码包能自证」「元数据经得起检查」三件事做成门禁，公开面一个名字都没动。
+
+- **`examples/` 九个自包含示例**：从最小自检（`01_hello_uia.py`）到动作、等待、事件、按图找点、屏幕点反查（`09_point_probe.py`）。缺环境的打印 `SKIP` 退 0，不算失败。门禁 `tests/test_examples_run.py` 每次都真跑一遍——示例腐烂得比代码快，不跑就会变成谎话；同时断言 README 逐个列出文件名，防止「有示例但没人知道」。
+- **API 文档覆盖门禁** `tests/test_api_docs_coverage.py`：解析 `api_surface.txt` 与 `API.md`，断言模块集合一致、名字集合一致、每个 callable 摘要有实质内容、`API.md` 声明自己是自动生成的。以前「文档覆盖」是靠人记得住，现在是被机器抓住。
+- **写示例时修掉三处 API 口径错**（原来是示例写错，不是库错）：`Element.children` 是**方法**要 `children()`；`build_tree` 返回 `tuple[Node, bool]`，第二项是 truncated；`screen.contains_point(x, y, bounds=None)` 是三个参数。另澄清一处语义：`wait.wait_until` 返回 **predicate 的返回值本身**，不是耗时；`wait_change` / `wait_value` 才返回秒数。
+- **sdist 能自证**：新增 `MANIFEST.in`，源码包带 README / LICENSE / `pkg/API.md` / `api_surface.txt` / `examples/` / `bench/` / `tests/`。验收方式是「用 sdist 回建轮子再逐文件对账」：**38 个文件、272,633 字节、每个文件 SHA256 全等**——源码包不缺东西，否则回建就会少文件或改内容。
+- `twine check` 对轮子与 sdist **双双 PASSED**；干净 venv 从 **sdist** 装出来跑冒烟 **29 项全过**（新增元数据 Summary/License、依赖形状、轮子里没有 `examples`、顶层再导出下界、按示例路径跑通 5 项）。
+- 门禁：源码树 **1575 passed / 30 skipped / 397 subtests**；发布树 **525 passed / 1 skipped / 68 subtests**（示例与文档两条测试也进了发布仓库，跟着一起跑）。
 
 ### 0.5.0（2026-12-28）
 
