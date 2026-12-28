@@ -20,8 +20,6 @@ __all__ = [
 
 import threading
 
-import comtypes.client as cc
-
 from . import typelib
 from .props import PROPERTY_IDS, build_tree_cache_request
 
@@ -36,6 +34,29 @@ AutomationElementMode_Full = 1
 
 #: 首次绑定的串行化锁（见 ``Runtime.bind``，外部验收 S-2）。
 _BIND_LOCK = threading.Lock()
+
+
+def _create_uia(uia_mod):
+    """创建 ``IUIAutomation``：走 comtypes 核心快路，失败再退回 ``comtypes.client``。
+
+    为什么不用 ``comtypes.client.CreateObject``：``comtypes.client`` 一导入就要拉起
+    ``_generate`` / ``_code_cache`` / ``tools.codegenerator``，实测 **48 ms**，而
+    ``CreateObject`` 本体只是取 coclass 的 CLSID 再 ``CoCreateInstance``。类型库
+    已经在包里（``vendored``/``cached``）时这一大串全是白付，所以直接调
+    ``comtypes.CoCreateInstance``（同一 CLSID、同一接口、同一 clsctx=7）。
+    任何异常都退回原路径，行为不变。
+    """
+    import comtypes
+    try:
+        return comtypes.CoCreateInstance(
+            uia_mod.CUIAutomation._reg_clsid_,
+            interface=uia_mod.IUIAutomation,
+            clsctx=comtypes.CLSCTX_ALL,
+        )
+    except Exception:
+        import comtypes.client as cc
+        return cc.CreateObject(uia_mod.CUIAutomation, interface=uia_mod.IUIAutomation)
+
 
 class Runtime:
     """IUIAutomation 的唯一持有者。仅在 COM 工作线程上创建与使用。"""
@@ -64,12 +85,17 @@ class Runtime:
         with _BIND_LOCK:
             if self._uia is not None:
                 return
+            # ``comtypes.client`` 只在真要绑定**且**类型库需要现场生成时才导入：它自己
+            # 会拉起 codegenerator / _code_cache 一大串，实测 import 段 48 ms。
+            # 0.5.0 起：只有 ``generated`` 分支（要 ``cc.GetModule``）才付这笔钱，
+            # 正常的 vendored / cached 路径走下面 ``_create_uia`` 的 comtypes 核心快路。
             if typelib.ensure() == 'generated':
+                import comtypes.client as cc
                 cc.GetModule('UIAutomationCore.dll')
             import comtypes.gen.UIAutomationClient as uia_mod  # 类型库就绪后才能导入
 
             self._uia_mod = uia_mod
-            self._uia = cc.CreateObject(uia_mod.CUIAutomation, interface=uia_mod.IUIAutomation)
+            self._uia = _create_uia(uia_mod)
 
     @property
     def uia(self):

@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.4.0`，API 已冻结（全包扫描，28 个模块 / 229 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.5.0`，API 已冻结（全包扫描，28 个模块 / 229 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -27,10 +27,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.4.0/spycore-0.4.0-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.5.0/spycore-0.5.0-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.4.0-py3-none-any.whl
+pip install spycore-0.5.0-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -166,6 +166,35 @@ D:\ControlCatcher\.venv\Scripts\python.exe bench\api_ab_sameproc.py --rounds 15 
 ```
 
 `rect` 是 0.4.0 里唯一真落后过的一项（1.10×）。三处修掉：`ctypes` 的 argtypes 从每次调用改到 import 时配一次；「线程是否已 per-monitor v2」按线程缓存；再加**全屏 96 DPI 快路**——所有显示器都是 96 时系统根本不虚拟化坐标，钉上下文纯属白花钱，这一条把每次读的两次 P/Invoke 降到一次浮点比较（实测快路开销 0.17~0.20 µs，首次扫描 134 µs，2 秒 TTL）。
+
+### 0.5.0：启动延迟（两档，交替 5 轮取中位）
+
+单次调用已经持平以后，剩下真正会被用户感知的是「脚本刚起、第一下就有反应」——这一版专门啃这一段。
+
+| 段 | spycore | uiautomation 2.0.29 | 比值 |
+|---|---|---|---|
+| import（到 `quick` 可用） | **96.7 ms** | 108.7 ms | **0.89×** |
+| warmup（建 IUIAutomation + 桌面根） | 49 ms | 0（老包没有这一段，代价挪到第一次找窗） | — |
+| 按名找顶层窗口 | **5 ms** | 54 ms | **0.09×** |
+| 找控件 | 4 ms | 4.6 ms | 0.87× |
+| **栈内合计** | **200.5 ms** | **211.7 ms** | **0.95×** |
+| 整进程墙钟（体感） | 325 ms | 322 ms | 1.01× |
+
+拆开看就三笔，全部在 0.5.0 里落地：
+
+1. **类型库编译结果落盘缓存**（`typelib._cache_*`）。我们这条自定义加载链不经过标准 `import`，所以标准 `__pycache__` 从来没用上，每个新进程都要 `read_text` + 打补丁 + `compile()` 三十万字符（实测 86 ms）。现在按「源码 mtime + 大小 + 声明版本 + comtypes major.minor + py 版本」做键，命中直接 `marshal.loads` 执行，warmup 从 100~146 ms 降到 **44~49 ms**。缓存写坏、版本不符、目录不可写一律静默回退重编译（**错用比没有更糟**，所以三条失效条件都配了单测）。
+2. **顶层再导出改 PEP 562 懒取**。原先 `import spycore` 就 `from .live_access import ...` 把整个 uiapp/uiapi 栈拖进来，实测 220 ms；改后 `import spycore` 只要 12 ms，`ComWorker` / `live_worker` 这些名字第一次访问才导入，`__all__`、`from spycore import X`、`dir(spycore)` 全不变。
+3. **绑定走 `comtypes.CoCreateInstance` 快路**。`comtypes.client` 一导入就拉起 `_generate` / `_code_cache` / `tools.codegenerator`（48 ms），而类型库已经在包里时这一串全白付；快路失败自动退回 `comtypes.client.CreateObject`，行为不变。
+
+口径说明：老包没有 `warmup()` 这个入口，它把「建 IUIAutomation」算在第一次 `Exists` 里（那 54 ms），所以**比总额而不是比某一段**才公平——总额 0.95×。`quick.warmup()` 仍是可选预投资：并发前显式付掉这笔钱，别让它落进你的计时窗口。
+
+复跑：
+
+```powershell
+D:\ControlCatcher\.venv\Scripts\python.exe bench\startup_latency.py --stack new --out D:\DoubaoOut\start_new.json
+D:\DoubaoOut\venv-orig\Scripts\python.exe bench\startup_latency.py --stack old --out D:\DoubaoOut\start_old.json
+# 加 --no-warmup 可量「库最短路径」（不主动预热，代价前移到找窗）
+```
 
 
 
@@ -649,6 +678,16 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 <a id="changelog"></a>
 
 ## 版本
+
+### 0.5.0（2026-12-28）
+
+主题：**启动延迟**（0.4.0 之后唯一还落后的一段）。三条改动全部围绕「别为新进程付白钱」，公开面一个名字都没动。
+
+- **类型库编译缓存**：`typelib` 新增 `_declared_version` / `_cache_root` / `_cache_path` / `_cache_load` / `_cache_store`，`_load_compat` 改成「先查缓存、未命中才编译并落盘」。键 = 源码 mtime_ns + size + 生成物声明版本 + comtypes major.minor + py 版本 + 模块名；三者任一不符就不命中。缓存写在 `%LOCALAPPDATA%\spycore_typelib\py3xx\`，写不进去退系统临时目录，**永不抛**。
+- **顶层懒取**：`spycore/__init__.py` 的 14 个再导出名字改走 `__getattr__` + 静态 `_LAZY` 表；`import spycore` 从 220 ms 降到 12 ms。`__all__` / `dir` / `AttributeError` 语义照旧（不存在的名字仍然抛 AttributeError）。
+- **绑定快路**：`runtime._create_uia` 先试 `comtypes.CoCreateInstance(CUIAutomation._reg_clsid_, clsctx=CLSCTX_ALL)`，异常退回 `comtypes.client.CreateObject`。正常 vendored/cached 路径下 `comtypes.client` 完全不导入。
+- 数据：栈内 200.5 ms vs 211.7 ms（**0.95×**），import 96.7 vs 108.7（0.89×），找窗 5 vs 54 ms（0.09×）；整进程墙钟 325 vs 322 ms（1.01×，差值在装载器开销里，不是库成本）。
+- 门禁：源码树 **1567 passed / 31 skipped / 349 subtests**（新增 `tests/test_typelib_cache.py` 6 条、`tests/test_lazy_entry.py` 5 条）；公开面仍是 28 模块 / 229 名字。
 
 ### 0.4.0（2026-12-28）
 
