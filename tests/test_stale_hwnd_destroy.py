@@ -79,6 +79,52 @@ class HwndDestroyedStaleTests(unittest.TestCase):
             self.hwnds.remove(self.a)
             self.assertTrue(wait.wait_gone(el, timeout=1.0, interval=0.02))
 
+    def test_bool_property_after_destroy_raises_stale(self):
+        """销毁后 provider 仍回 ``IsEnabled=True`` —— 这是个**不空的默认值**。
+
+        0.8.0 只在「读到空值」时才探句柄，于是这条漏了（独立验收第二轮 S1-1'）。
+        现在凡「以前读到过值」的属性读，读之前都要问一句还活着吗。
+        """
+        with quick.com_apartment():
+            el = quick.element_from_handle(self.a)
+            self.assertTrue(el.is_enabled)              # 先读到一次真值
+            destroy(self.a)
+            self.hwnds.remove(self.a)
+            with self.assertRaises(UiaStale):
+                el.is_enabled
+            with self.assertRaises(UiaStale):
+                el.class_name                           # 换一条属性，判据同样生效
+
+    def test_same_with_itself_raises_stale(self):
+        """自己和自己比：``CompareElements`` 对同一个死元素照样回 True。
+
+        以前 ``el.same(el)`` 在一份死引用上给的是一个看着很健康的 True，
+        现在判等前先验两边都活着。
+        """
+        with quick.com_apartment():
+            el = quick.element_from_handle(self.a)
+            self.assertTrue(el.same(el))                # 活着时自比照常 True
+            destroy(self.a)
+            self.hwnds.remove(self.a)
+            with self.assertRaises(UiaStale):
+                el.same(el)
+
+
+    def test_first_read_after_destroy_without_prior_read_raises(self):
+        """拿到元素**一次都没读**就销毁：第一次读也必须报失效（独立验收第二轮 S3-1）。
+
+        0.8.0 的判据挂在「这条属性以前读到过非空值」上，于是这种「先销毁再读第一次」
+        会静默回空串。现在读前无条件探一次原生句柄，所以这条路也堵上了。
+        """
+        with quick.com_apartment():
+            el = quick.element_from_handle(self.a)
+            destroy(self.a)
+            self.hwnds.remove(self.a)
+            with self.assertRaises(UiaStale):
+                el.name
+            with self.assertRaises(UiaStale):
+                el.is_enabled
+
 
 class HwndAliveNoFalsePositiveTests(unittest.TestCase):
     """反向：窗口还在时不许误报失效（空名字的控件也照常返回空串）。"""

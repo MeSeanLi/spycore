@@ -132,38 +132,33 @@ def hwnd_gone(element) -> bool:
 
     为什么需要这一条：Win32 provider 面对**已销毁**的 HWND 不抛 COM 异常，而是
     照常回一串默认值 —— 名字空串、矩形全零、``IsEnabled`` 真。于是「元素没了」
-    被读成「元素正常但属性为空」，``same()`` 回 False，``wait_gone`` 永远等不到，
-    调用方拿着一个死元素继续干活。
+    被读成「元素正常但属性为空」，``same()`` 回 False，``wait_gone`` 永远等不到。
 
-    探一次 ``NativeWindowHandle``（一次跨进程往返，约 10~30 µs）再 ``IsWindow``
-    （本地调用）。只在「这条属性以前读到过值、这次读到空值」以及 ``same()`` /
-    ``wait`` 的轮询这类**本来已经花了毫秒级**的路径上调用，普通读路径不吃这份开销。
-    读不到句柄（替身对象、非窗口元素、provider 拒答）一律按「没证据」算 False。
+    贵的那一半只付一次：读 ``NativeWindowHandle`` 是一次跨进程往返（10~30 µs），
+    但一个 UIA 元素的原生句柄在它的生命周期里不会变，所以**读到就记在元素上**，
+    之后每次判定只剩一次 ``IsWindow``（本机调用，亚微秒）。因此这条判据可以放在
+    **每次属性读**之前而不拖慢热路径 —— 0.8.0 只在「读到空值」时探，结果
+    ``is_enabled`` 这种销毁后仍回 `True` 的属性漏了（独立验收第二轮抓到）。
+
+    读不到句柄（替身对象、非窗口元素、provider 拒答、句柄本来就是 0）一律按
+    「没证据」算 False —— 判不了的时候不许把「不知道」说成「没了」。
     """
     try:
-        hwnd = int(live_value(element._raw, PID_NATIVE_WINDOW_HANDLE) or 0)
-    except Exception:                         # noqa: BLE001 - 探不动就按「没证据」算
-        return False
-    return bool(hwnd) and not _is_window(hwnd)
-
-
-def _blank_value(pid: int, value) -> bool:
-    """读回来的值是不是「空」（用于判断「以前有、现在没了」）。
-
-    ``default_for`` 只覆盖 NULL 指针那一种；已销毁的 HWND 不走 NULL，provider
-    会给**全零矩形**和空串。矩形要单独判：宽或高非正都算空。
-    """
-    if value == default_for(pid):
-        return True
-    if pid == PID_RECT:
+        hwnd = element._hwnd_cache
+    except AttributeError:
+        hwnd = None
+    if hwnd is None:
         try:
-            left, top, right, bottom = value
-        except (TypeError, ValueError):
-            return True
-        return right <= left or bottom <= top
-    if isinstance(value, str):
-        return not value
-    return False
+            hwnd = int(live_value(element._raw, PID_NATIVE_WINDOW_HANDLE) or 0)
+        except Exception:                     # noqa: BLE001 - 探不动就按「没证据」算
+            return False
+        try:
+            element._hwnd_cache = hwnd        # 记下来：以后只花 IsWindow
+        except AttributeError:                # 替身对象没有这个槽位，忽略
+            pass
+    if not hwnd:
+        return False
+    return not _is_window(hwnd)
 
 
 def _not_cached(exc: BaseException) -> bool:
@@ -182,7 +177,7 @@ def _not_cached(exc: BaseException) -> bool:
 class Element:
     """一个 UIA 元素的句柄。线程绑定：只在持有它的 COM 线程上使用。"""
     __slots__ = ('_runtime', '_raw', '_cache', '_subtree_cached', '_tid', '_patterns',
-                 '_was_readable', '_seen')
+                 '_was_readable', '_hwnd_cache')
 
     def __init__(self, runtime: Runtime, raw, *, cached: bool = False) -> None:
         self._runtime = runtime
@@ -203,11 +198,10 @@ class Element:
         # 「从来没读到过」= 大概率是真权限问题（UIPI / 受保护进程）。
         # 见 `_looks_dead`。
         self._was_readable = bool(cached)
-        # 每条属性「有没有读到过非默认值」。用来认 S1-1：Win32 provider 对已销毁
-        # 的 HWND 不抛异常、回一串默认值（名字空串、矩形全零），于是失效被读成
-        # 「正常但为空」。只有「以前读到过、这次读到空」才值得花一次 HWND 探测，
-        # 正常读路径一行 set 判断，不付跨进程往返。
-        self._seen: set[int] = set()
+        # 原生句柄缓存（S1-1 判据）。读一次 ``NativeWindowHandle`` 要一次跨进程往返，
+        # 而一个 UIA 元素的原生句柄在它生命周期里不变 —— 所以存下来，之后每次判活
+        # 只剩一次本机 ``IsWindow``。``None`` 表示还没读过。
+        self._hwnd_cache: int | None = None
         # 创建它的线程。COM 指针只能在同一个 apartment/线程上用；跨线程传
         # Element 靠隐式 marshaling 偶尔能跑通，那是运气不是契约（外部验收
         # S-3）。默认第一次越界用给一条 RuntimeWarning，设
@@ -326,23 +320,12 @@ class Element:
                             hresult=err.hresult, op=op)
         return err
 
-    def _seen_before(self, pid: int) -> bool:
-        """这条属性以前读到过非空值吗（替身对象没有 ``_seen`` 时按「没读到过」算）。"""
-        seen = getattr(self, '_seen', None)
-        return bool(seen) and pid in seen
-
-    def _mark_seen(self, pid: int) -> None:
-        seen = getattr(self, '_seen', None)
-        if seen is None:
-            seen = self._seen = set()
-        seen.add(pid)
-
     def _hwnd_gone(self) -> bool:
         """元素对应的原生 HWND 已被销毁、而进程还在？（外部验收 S1-1）
 
-        实现见模块级 :func:`hwnd_gone` —— ``wait`` 那边也要用同一条判据，走模块
-        函数比 ``getattr(元素, '_hwnd_gone')`` 那种字符串访问干净（死属性门禁会把
-        字符串访问当成「全项目没人定义」而判红，那是对的：字符串绕过了静态检查）。
+        判定本体在模块级 :func:`hwnd_gone`（``wait`` 那边也用同一条，走模块函数比
+        ``getattr(元素, '_hwnd_gone')`` 那种字符串访问干净——字符串绕过静态检查，
+        死属性门禁判红是对的）。
         """
         return hwnd_gone(self)
 
@@ -424,14 +407,16 @@ class Element:
                     # 后者换线程（用长驻线程重试）才有效，在本线程重读多少次都一样。
                     detail += '（属性不支持，或新建线程首读桌面 provider 的瞬时故障；换长驻线程重试）'
                 raise self._translate(exc, 'get_live', detail=detail) from exc
-        self._was_readable = True             # 读到过一次：出错归因时算「以前可达」
-        if _blank_value(pid, value):
-            # 「以前读到过、这次读到空」才值得探一次原生句柄：Win32 对已销毁的
-            # HWND 不抛异常、只回默认值，不这一下就把「元素没了」读成「属性为空」。
-            if self._seen_before(pid) and self._hwnd_gone():
-                raise UiaStale('元素已不可达（原生窗口/控件已销毁，进程仍在）', op='get_live')
-        else:
-            self._mark_seen(pid)
+        # 每次属性读之前先问一句「它的原生句柄还在吗」。
+        # 为什么不是「读到空值才问」（0.8.0 的做法）：Win32 对已销毁的 HWND 回的默认值
+        # 分两类，空名字/全零矩形能被「空值」判据抓住，而 ``is_enabled=True`` 这种
+        # **不空的默认值**抓不住 —— 独立验收第二轮就是这么漏的。也不是「以前读通过才问」：
+        # 那样「拿到元素先销毁、再读第一次」仍然静默（同轮 S3-1）。所以这里无条件问。
+        # 代价可控：读句柄那一次跨进程往返每个元素只付一次（缓存在 ``_hwnd_cache``），
+        # 之后每次判定就是一次本机 ``IsWindow``（约 0.1 µs）；非窗口元素句柄为 0，
+        # 缓存后直接返回「没证据」，不再重读。
+        if self._hwnd_gone():
+            raise UiaStale('元素已不可达（原生窗口/控件已销毁，进程仍在）', op='get_live')
         return value
 
     # ---------------------------------------------------------------- 属性
@@ -505,13 +490,11 @@ class Element:
             raise self._translate(exc, 'get_live', detail='rect') from exc
         self._was_readable = True
         value = (int(box.left), int(box.top), int(box.right), int(box.bottom))
-        if _blank_value(PID_RECT, value):
-            # 全零矩形也可能是「窗口已经销毁」——Win32 provider 不抛异常、只回零。
-            # 以前读到过非零、这次读到零，才花一次 HWND 探测（外部验收 S1-1）。
-            if self._seen_before(PID_RECT) and self._hwnd_gone():
-                raise UiaStale('元素已不可达（原生窗口/控件已销毁，进程仍在）', op='rect')
-        else:
-            self._mark_seen(PID_RECT)
+        # 同 ``_read_live``：读之前先探一句句柄在不在（无条件，见那边的理由）。
+        # 这里比属性那条更值得：抓图、点击、覆盖率框全都靠 rect，读到一个全零矩形
+        # 比抛异常危险得多（而且全零矩形不一定是失效，界面上真有尺寸为零的控件）。
+        if self._hwnd_gone():
+            raise UiaStale('元素已不可达（原生窗口/控件已销毁，进程仍在）', op='rect')
         return value
 
     @property
@@ -687,11 +670,16 @@ class Element:
         if other is None:
             return False
         self._guard_thread()
+        # 先探活性再看比较结果：``CompareElements`` 对同一个已销毁的元素**会回 True**，
+        # 于是 ``el.same(el)`` 在一份死引用上给的是一个看着很健康的 True ——
+        # 独立验收第二轮把这条也抓出来了。判等的前提是两边都还活着。
+        if self._hwnd_gone() or hwnd_gone(other):
+            raise UiaStale('元素已不可达（原生窗口/控件已销毁，进程仍在）', op='compare_elements')
         try:
             result = bool(self._runtime.compare_elements(self._raw, other.raw))
         except Exception as exc:              # noqa: BLE001
             raise self._translate(exc, 'compare_elements') from exc
-        if not result and (self._hwnd_gone() or other._hwnd_gone()):
+        if not result and (self._hwnd_gone() or hwnd_gone(other)):
             # CompareElements 对「已经销毁的 HWND」照常回 False，看着像「换了身」，
             # 实际是「没了」。这两种处置完全不同（一个是重定位，一个是重建），
             # 所以这里按契约抛 UiaStale，不交 False。

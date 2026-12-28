@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.8.0`，API 已冻结（全包扫描，29 个模块 / 235 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.8.1`，API 已冻结（全包扫描，29 个模块 / 235 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -305,6 +305,12 @@ ms/节点算 **0.56×**（见上面那张跨进程表）。
 一次。上表的 `find_first_name` 因此两边都逼到真搜：spycore 走 `find_first`（一次
 `FindFirst`），老包用 `Exists(0)` 强制 `Refind`。
 
+**口径还要对齐搜索范围（`0.8.1` 补）**：老包的 `Exists(0)` 只搜**一层子节点**
+（`searchDepth=1`），而 `Element.find_first` 的默认 `depth=None` 是**整个子树**。两者直接
+相除会得出 1.408× 这种「落后」，但那不是同一件事——同一范围（都只搜一层）复测是
+**1.068×**（独立复核在 0.7.0 与 0.8.0 上各量过一次，结论一致，属搜索范围不对等而非退化）。
+要严格贴身比，就把 `find_first(..., depth=1)` 和老包的 `Exists(0)` 放在一起量。
+
 反过来，迁移时也别照抄 `c = Control(Name=...); if c: ...` 这种写法：**老包那句 `if c` 永远
 为真**（惰性对象非空），必须 `if c.Exists(0)`。spycore 的 `find_first` 直接返回
 `Element | None`，没有这个坑。
@@ -487,7 +493,7 @@ actions.click(element, human=True, hold=0.05)    # 动作层也能带（仅坐�
 
 动作层的比值**不能把连续调用和间断调用平均成一行**。独立验收里同一台机器上量出两种截然不同的结果：
 
-- **连续调用**（同一目标紧接着做 40 次）：`Invoke` 0.774×、`Toggle` 0.834×、`SetValue` 0.603×，三项全领先；
+- **连续调用**（同一目标紧接着做 40 次）：`Invoke` 0.774×、`SetValue` 0.834×、`Toggle` 0.603×，三项全领先（0.8.1 更正：0.8.0 这一行把 `Toggle` 与 `SetValue` 的数标反了，独立复核指出后按证据改正）；
 - **间断调用**（每次之间空 100 ms，模拟人点一下歇一下）：`Toggle` 2.729×（p25~p75 宽到 0.365~3.029），单次摊薄后没有可比性——这 100 ms 里机器在干别的，比值主要反映对面负载漂移。
 
 所以本项目的性能结论一律按「连续 / 间断」两列分别给，并且**附忙率中位数**；把两列混成一个均值会让「落后」或「领先」凭空出现。`0.4.0` 那张 10 项表是连续调用口径；闲时百分比（如「降到 30% 以下」）属于整机负载指标，不是本库的可优化项。
@@ -618,7 +624,11 @@ from spycore.uiapp.errors import UiaError, UiaStale, UiaNotFound, UiaPatternUnsu
 
 **关窗/杀进程后的语义（0.2.2 起）**：provider 对已死元素回的是 `E_ACCESSDENIED (0x80070005)`，和真 UIPI 拦截同一个 HRESULT。本层会在出错路径上再做一次反向探测（拿同一元素读 ProcessId）：读得到 → 真权限问题，报 `UiaAccessDenied`；读不到 → 元素已不可达，报 **`UiaStale`**。所以「拿 `UiaStale` 分支去重定位」现在能正常收到信号。代价只在出错时多一次跨进程读，正常读取不受影响。
 
-**窗口/子控件被销毁、进程还活着（`0.8.0` 起）**：这条路上 provider **不报错**，而是乖乖回空值 —— `name` 给 `''`、`rect` 给全零、`is_enabled` 给 True。以前这会被当成「这个控件本来就没名字」，与「不把读不到当成没有」的承诺正好相反。现在本层对每条属性记一笔「以前读到过非空值」，之后再读到空值时探一次 `IsWindow(NativeWindowHandle)`：句柄没了就抛 `UiaStale('元素已不可达（原生窗口/控件已销毁，进程仍在）')`；`same()` 在 `CompareElements` 回 False 且任一方句柄已没时同样抛 `UiaStale`；`wait_gone` 也会因此正常返回 True 而不是超时。从没读到过非空值的新元素不探、不误报（空名字窗口照样是合法的空名字）。门禁 `tests/test_stale_hwnd_destroy.py` 4 条，用真 `CreateWindowExW` 建 HWND 再 `DestroyWindow`。
+**窗口/子控件被销毁、进程还活着（`0.8.0` 起，`0.8.1` 补严）**：这条路上 provider **不报错**，而是乖乖回默认值 —— `name` 给 `''`、`rect` 给全零、`is_enabled` 给 **True**（这个「不空的默认值」是 0.8.0 漏判的根源）。现在**每次**读属性、读 `rect` 之前都先探一次 `IsWindow(NativeWindowHandle)`：句柄没了就抛 `UiaStale('元素已不可达（原生窗口/控件已销毁，进程仍在）')`。`same()` 在 `CompareElements` 之前先验双方活性，所以 `same(死, 死)` 也抛（不再回 True）。`wait_gone` 因此能正常返回 True。
+
+判据是「**无条件先探**」而不是「以前读到过才探」：`0.8.0` 挂在「这条属性以前读到过值」上，于是「拿到元素先销毁、再读第一次」会静默回空值（独立验收第二轮 S3-1）。代价可控：读句柄那一次跨进程往返**每个元素只付一次**（缓存在 `_hwnd_cache`），之后每次判定只剩一次本机 `IsWindow`（约 0.1 µs）；非窗口元素句柄为 0，缓存后直接按「没证据」返回 False，不重复读，也不会因为「空名字窗口」误报（合法空名字照样读得出空串）。
+
+门禁 `tests/test_stale_hwnd_destroy.py` 7 条，用真 `CreateWindowExW` 建 HWND 再 `DestroyWindow`。
 
 ## 不做什么（明确边界，省得对照老包挑刺）
 
@@ -722,11 +732,23 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 
 ## 版本
 
+### 0.8.1（2026-12-28）
+
+主题：**第二轮独立复验的两条一般级缺陷清零，一条计量口径补齐**。公开面一个名字都没动（仍 29 模块 / 235 名字），改动集中在 `element.py` 的失效判据上。
+
+- **`S2-1`：`same(死, 死)` 不再回 True**。`CompareElements` 对「两边是同一个已销毁指针」会老实回 True，走不到「判等失败再探句柄」那条分支，于是「两个都死了」被判成「相等」。现在 `same()` 在调 `CompareElements` **之前**先验双方活性，任一已死即抛 `UiaStale`。
+- **`S2-2`：销毁后 `is_enabled` 不再静默 True**。0.8.0 的判据是「这条属性以前读到过非空值」，而 `is_enabled=True` 恰恰是**不空的默认值**，触发不了它。现在读前无条件探句柄，不看读到的值空不空。
+- **`S3-1`：先销毁再读第一次也不再静默**。0.8.0 挂在「以前读到过」上，这条路会漏。现在判据与是否读过无关（代价见「销毁语义」段：读句柄每元素一次、之后每次 `IsWindow`）。新增 `test_first_read_after_destroy_without_prior_read_raises`，`tests/test_stale_hwnd_destroy.py` 由 4 条到 7 条。
+- **`S2-3`：`find_first_name` 1.408× 是搜索范围不对等，不是退化**。老包 `Exists(0)` 只搜一层（`searchDepth=1`），`find_first` 默认 `depth=None` 搜整棵子树；同范围复测 1.068×（0.7.0 与 0.8.0 各量一次结论一致）。已在「测量陷阱」节写清，并给出「要贴身比就用 `depth=1`」的做法。
+- **`S3-2`：更正 0.8.0 章里 `Toggle` / `SetValue` 标反的比值**（正确为 `Invoke` 0.774×、`SetValue` 0.834×、`Toggle` 0.603×）。
+- **顺手修掉两条测试自身的环境依赖**：`test_events_live` 里两条「短超时」用例原来假定这 50 ms 内没人动焦点，本机常年有别的自动化在跑，会假红；改成用 `predicate=lambda _e: False` 把噪音全过滤，超时变成确定事件。`test_invalid_arg_retry` 的替身原来对**任何** `Current*` 都回 50000，导致 `NativeWindowHandle` 也回一个不存在的句柄、被判「已销毁」；替身改成只拦被测的那一条属性（真实 provider 对非窗口元素回 0）。
+- 门禁：源码树 **1595 passed / 30 skipped / 410 subtests**（0.8.0 的 1592 + 3 条失效判据；另外两条测试自身修正不新增用例数）。
+
 ### 0.8.0（2026-12-28）
 
 主题：**把独立验收报的 5 条问题闭环**。一条真缺陷（销毁后静默失效）修到源头并补 4 条真 HWND 回归；两条计量/契约口径写进文档成为可复跑规则；一条性能项实测后判定「不值得改」并把原因写下来；一条文档自相矛盾加机器门禁。公开面一个名字都没动（仍 29 模块 / 235 名字）。
 
-- **修 `S1-1`：窗口/子控件销毁后静默失效**（严重级，唯一一条）。以前 provider 对已死元素不报错，只回空值：`name` 变 `''`、`rect` 变全零、`is_enabled` 变 True、`same()` 回 False 不抛、`wait_gone` 超时——和 README「不把读不到当成没有」正相反。现在 `element.py` 给每条属性记「以前读到过非空值」，之后再读到空值时探一次 `IsWindow(NativeWindowHandle)`，句柄没了抛 `UiaStale`；`same()`、`wait._alive` 同样接这条判据。从没读到过非空值的新元素不探、不误报。门禁 `tests/test_stale_hwnd_destroy.py` 4 条，真 `CreateWindowExW` + `DestroyWindow`。
+- **修 `S1-1`：窗口/子控件销毁后静默失效**（严重级，唯一一条）。以前 provider 对已死元素不报错，只回空值：`name` 变 `''`、`rect` 变全零、`is_enabled` 变 True、`same()` 回 False 不抛、`wait_gone` 超时——和 README「不把读不到当成没有」正相反。现在 `element.py` 给每条属性记「以前读到过非空值」，之后再读到空值时探一次 `IsWindow(NativeWindowHandle)`，句柄没了抛 `UiaStale`；当前 `same()`、`wait._alive` 同样接这条判据。从没读到过非空值的新元素不探、不误报（这条在 0.8.1 已改成无条件先探，见上）。门禁 `tests/test_stale_hwnd_destroy.py` 4 条，真 `CreateWindowExW` + `DestroyWindow`。
 - **`S2-1` 查清后不改**：独立验收量到 `find_first(name=...)` 稳定 1.12×。拆解基准 `bench/find_first_probe.py` 显示差别在 provider 侧：`raw_children()` 一次枚举整层 1.54 ms、单次 `name` 只有 0.019 ms、walker 三跳 0.83 ms，而老包与 provider 的 `FindFirst` 单次就在 0.77~1.48 ms 之间随忙率漂。试过在 `locator.find_first` 前插 raw walker 早停：全量测下来没有更快，反而在深度 1 上多一次整层枚举、并让两条既有契约（深度 1 只发一次 `FindFirst(Children)`、控件视图命中不许多走 raw）变红。**结论：撤销该改动，这一层保持一次条件搜索**，理由与实测数字写在此处和代码注释里，不留给下一个人重走一遍。
 - **`S2-2` 计量口径**：新增「连续调用和间断调用必须分开报」一节，附独立验收的两种比值，要求性能结论按两列分别给并附忙率——混成均值会凭空造出领先或落后。
 - **`S3-1` 文档自相矛盾**：现状段写 29 模块 / 235 名字，「兼容性与弃用」节还留着 0.4.0 的 28 / 229。已改文，并新增 `tests/test_readme_counts.py` 3 条：从 `api_surface.txt` 数出公开名字总数与现状段对齐、现状段不许再出现 `28 个模块` / `229`（历史章节里的旧数字是当时事实，不动）。

@@ -277,13 +277,16 @@ class FocusEventTest(unittest.TestCase):
 
 class WaitForTest(unittest.TestCase):
     def test_timeout_returns_none(self):
-        # 极短超时 + 没人动焦点：应当回 None，而不是抛
-        event = events.wait_for('FocusChanged', timeout=0.05)
+        # 极短超时 + 噪音全过滤：应当回 None，而不是抛
+        event = events.wait_for('FocusChanged', timeout=0.05, predicate=lambda _e: False)
         self.assertIsNone(event)
 
     def test_required_raises(self):
+        # 用「永远为假」的 predicate 把噪音事件全部过滤掉，这样超时是确定的：
+        # 本机常年有别的 AI 在动窗口，焦点随时可能真的变一次，不加过滤这条会假红。
         with self.assertRaises(UiaTimeout):
-            events.wait_for('FocusChanged', timeout=0.05, required=True)
+            events.wait_for('FocusChanged', timeout=0.05, required=True,
+                            predicate=lambda _e: False)
 
     def test_focus_changed_needs_no_target(self):
         hwnd = _target_or_skip(self)

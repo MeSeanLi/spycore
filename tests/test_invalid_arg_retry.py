@@ -31,16 +31,25 @@ class FlakyRaw:
 
     属性按名字读（``raw.CurrentControlType`` 这种），所以只拦 ``Current*``：
     别的属性访问照常 AttributeError，免得把测试替身做成了万能对象。
-    """
 
-    def __init__(self, failures, code=E_INVALIDARG, value=50000):
+    只拦 ``prop``（默认 ``CurrentControlType``）这一条 —— 早期版本对**任何**
+    ``Current*`` 都回 50000，于是 ``NativeWindowHandle`` 也回了 50000 这个
+    不存在的句柄，``hwnd_gone`` 把它当「窗口已销毁」，读属性前先抛 ``UiaStale``，
+    用例跟着红。真实 provider 对非窗口元素回的是 0，替身不该比真相更离谱。
+    """
+    def __init__(self, failures, code=E_INVALIDARG, value=50000,
+                 prop='CurrentControlType', hwnd=0):
         self.failures = failures
         self.code = code
         self.value = value
+        self.prop = prop
+        self.hwnd = hwnd
         self.calls = 0
 
     def __getattr__(self, name):
-        if not name.startswith('Current'):
+        if name == 'CurrentNativeWindowHandle':
+            return self.hwnd
+        if name != self.prop:
             raise AttributeError(name)
         self.calls += 1
         if self.calls <= self.failures:
