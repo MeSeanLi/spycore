@@ -173,12 +173,12 @@ D:\ControlCatcher\.venv\Scripts\python.exe bench\api_ab_sameproc.py --rounds 15 
 
 | 段 | spycore | uiautomation 2.0.29 | 比值 |
 |---|---|---|---|
-| import（到 `quick` 可用） | **96.7 ms** | 108.7 ms | **0.89×** |
-| warmup（建 IUIAutomation + 桌面根） | 49 ms | 0（老包没有这一段，代价挪到第一次找窗） | — |
-| 按名找顶层窗口 | **5 ms** | 54 ms | **0.09×** |
+| import（到 `quick` 可用） | **95.7 ms** | 113.5 ms | **0.84×** |
+| warmup（建 IUIAutomation + 桌面根） | 49.8 ms | 0（老包没有这一段，代价挪到第一次找窗） | — |
+| 按名找顶层窗口 | **4.4 ms** | 57.9 ms | **0.08×** |
 | 找控件 | 4 ms | 4.6 ms | 0.87× |
-| **栈内合计** | **200.5 ms** | **211.7 ms** | **0.95×** |
-| 整进程墙钟（体感） | 325 ms | 322 ms | 1.01× |
+| **栈内合计** | **200.8 ms** | **219.4 ms** | **0.92×** |
+| 整进程墙钟（体感） | 329 ms | 344 ms | 0.96× |
 
 拆开看就三笔，全部在 0.5.0 里落地：
 
@@ -186,7 +186,7 @@ D:\ControlCatcher\.venv\Scripts\python.exe bench\api_ab_sameproc.py --rounds 15 
 2. **顶层再导出改 PEP 562 懒取**。原先 `import spycore` 就 `from .live_access import ...` 把整个 uiapp/uiapi 栈拖进来，实测 220 ms；改后 `import spycore` 只要 12 ms，`ComWorker` / `live_worker` 这些名字第一次访问才导入，`__all__`、`from spycore import X`、`dir(spycore)` 全不变。
 3. **绑定走 `comtypes.CoCreateInstance` 快路**。`comtypes.client` 一导入就拉起 `_generate` / `_code_cache` / `tools.codegenerator`（48 ms），而类型库已经在包里时这一串全白付；快路失败自动退回 `comtypes.client.CreateObject`，行为不变。
 
-口径说明：老包没有 `warmup()` 这个入口，它把「建 IUIAutomation」算在第一次 `Exists` 里（那 54 ms），所以**比总额而不是比某一段**才公平——总额 0.95×。`quick.warmup()` 仍是可选预投资：并发前显式付掉这笔钱，别让它落进你的计时窗口。
+口径说明：老包没有 `warmup()` 这个入口，它把「建 IUIAutomation」算在第一次 `Exists` 里（那 54~58 ms），所以**比总额而不是比某一段**才公平——总额 0.92×（首轮报数 0.95×，两轮之间老包飘 ±5%，我们两轮都在 200~201 ms）。`quick.warmup()` 仍是可选预投资：并发前显式付掉这笔钱，别让它落进你的计时窗口。
 
 复跑：
 
@@ -686,7 +686,7 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 - **类型库编译缓存**：`typelib` 新增 `_declared_version` / `_cache_root` / `_cache_path` / `_cache_load` / `_cache_store`，`_load_compat` 改成「先查缓存、未命中才编译并落盘」。键 = 源码 mtime_ns + size + 生成物声明版本 + comtypes major.minor + py 版本 + 模块名；三者任一不符就不命中。缓存写在 `%LOCALAPPDATA%\spycore_typelib\py3xx\`，写不进去退系统临时目录，**永不抛**。
 - **顶层懒取**：`spycore/__init__.py` 的 14 个再导出名字改走 `__getattr__` + 静态 `_LAZY` 表；`import spycore` 从 220 ms 降到 12 ms。`__all__` / `dir` / `AttributeError` 语义照旧（不存在的名字仍然抛 AttributeError）。
 - **绑定快路**：`runtime._create_uia` 先试 `comtypes.CoCreateInstance(CUIAutomation._reg_clsid_, clsctx=CLSCTX_ALL)`，异常退回 `comtypes.client.CreateObject`。正常 vendored/cached 路径下 `comtypes.client` 完全不导入。
-- 数据：栈内 200.5 ms vs 211.7 ms（**0.95×**），import 96.7 vs 108.7（0.89×），找窗 5 vs 54 ms（0.09×）；整进程墙钟 325 vs 322 ms（1.01×，差值在装载器开销里，不是库成本）。
+- 数据：栈内 200.8 ms vs 219.4 ms（**0.92×**），import 95.7 vs 113.5（0.84×），找窗 4.4 vs 57.9 ms（0.08×）；整进程墙钟 329 vs 344 ms（0.96×）。
 - 门禁：源码树 **1567 passed / 31 skipped / 349 subtests**（新增 `tests/test_typelib_cache.py` 6 条、`tests/test_lazy_entry.py` 5 条）；公开面仍是 28 模块 / 229 名字。
 
 ### 0.4.0（2026-12-28）

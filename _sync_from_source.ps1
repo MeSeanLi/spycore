@@ -22,6 +22,7 @@ $tests = @(
     'test_roster_cached_live.py', 'test_root_children_retry.py', 'test_dpi_fastpath.py',
     'test_typelib_vendor.py', 'test_invalid_arg_retry.py', 'test_wait_dead_element.py',
     'test_rect_win32_live.py', 'test_api_surface.py', 'api_surface_util.py',
+    'test_typelib_cache.py', 'test_lazy_entry.py',
     '__init__.py'
 )
 
