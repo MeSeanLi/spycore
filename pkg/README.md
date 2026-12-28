@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.7.0`，API 已冻结（全包扫描，29 个模块 / 235 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.8.0`，API 已冻结（全包扫描，29 个模块 / 235 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -458,6 +458,8 @@ D:\DoubaoOut\venv-orig\Scripts\python.exe bench\action_latency.py --stack old --
 
 门禁把这几条钉住了（`tests/test_dpi_fastpath.py`）：`[96,120]` 必须关快路并在 UNAWARE 线程上真的钉住、空 DPI 表必须保守关快路、`refresh` 必须同时清缩放缓存、已感知线程必须不重复 pin、`rect` 必须与裸读 `CurrentBoundingRectangle` 完全一致。
 
+改系统缩放要注销才生效，所以「一台 100%、一台 125%」的硬件态很难在别人机器上现场造。`bench/mixed_scale_branch.py` 换个办法取真机证据：**在真双屏机上把混合缩放会走的那条路强制打开**（把「全 96」判据钉成 False），两块屏各放一个窗口，逐项比「快路 rect / 关快路 rect / 抓图像素」——三者必须一致。本机（双屏 3840×1080，副屏在右）实测 10 项全过：主屏窗 `(80,120,416,319)` 抓图 `336×199@(80,120)`，副屏窗 `(2000,120,2336,319)` 抓图 `336×199@(2000,120)`。它证明的是「切换前后坐标口径不变」，不证明 `GetDpiForMonitor` 真的返回 `[96,120]` 那一瞬——后者仍是注入单测的地盘。
+
 ### 拟人轨迹是可关的开关，不是默认行为
 
 默认**不**拟人：一次 `SendInput` 移动 + 一次合批 `SendInput`（同一批里带 down/up），共 2 批 3 个事件（2.7 ms 级）。要人手轨迹（演示、拖拽、部分应用的「瞬移即非真人」试探）用开关：
@@ -480,6 +482,15 @@ actions.click(element, human=True, hold=0.05)    # 动作层也能带（仅坐�
 实测（副屏、起点距目标 647 px）：直连 24 ms / 拟人默认档 128 ms / 直连 `hold=0.05` 52 ms，
 三种全部 3/3 命中。默认档共 **17 批 `SendInput` / 18 个事件**（16 步移动 + 1 批 down/up）——0.2.14 前是
 18 批 / 19 个事件，末尾那一次重复移动是多余的（轨迹末步 `factor=1` 已经精确落点），第三方复核抓到后去掉了。代价是可控的：`steps` 与 `duration` 都由你定，不想要就一个 `False`。
+
+### 连续调用和间断调用必须分开报（`0.8.0` 定下的口径）
+
+动作层的比值**不能把连续调用和间断调用平均成一行**。独立验收里同一台机器上量出两种截然不同的结果：
+
+- **连续调用**（同一目标紧接着做 40 次）：`Invoke` 0.774×、`Toggle` 0.834×、`SetValue` 0.603×，三项全领先；
+- **间断调用**（每次之间空 100 ms，模拟人点一下歇一下）：`Toggle` 2.729×（p25~p75 宽到 0.365~3.029），单次摊薄后没有可比性——这 100 ms 里机器在干别的，比值主要反映对面负载漂移。
+
+所以本项目的性能结论一律按「连续 / 间断」两列分别给，并且**附忙率中位数**；把两列混成一个均值会让「落后」或「领先」凭空出现。`0.4.0` 那张 10 项表是连续调用口径；闲时百分比（如「降到 30% 以下」）属于整机负载指标，不是本库的可优化项。
 
 ## 事件订阅（0.2.29 起）
 
@@ -595,6 +606,8 @@ UIA 的 COM 对象不能跨套间传。spycore 的约定：
 
 `Element` 现在带线程护栏（`0.2.3`）：创建时记住所属线程，越界使用时**第一次**给一条 `RuntimeWarning`（同一 runtime 只提醒一次），之后照旧可用——因为 COM 的隐式 marshaling 在多数 provider 上确实「碰巧能跑」，一刀切抛异常会把存量用法全打断。要把提醒变成硬错误，设环境变量 `SPYCORE_STRICT_THREAD=1`，越界直接抛 `UiaWrongThread`。护栏每次调用约 60 ns，不在热路上。
 
+**套间契约（`0.8.0` 写清）**：护栏管的是**对象跨线程**，不是**套间类型**。`Runtime.bind()` 在 MTA 线程里直接调是允许的（`SPYCORE_MIXED` 与此无关），本层不会因为「你不在 STA」就拒你——UIA 客户端在 MTA 上本来就是合法用法。`SPYCORE_STRICT_THREAD=1` 下也只有一种情况抛 `UiaWrongThread`：**在 A 线程建的 `Element` 拿到 B 线程去用**。所以判断标准是一句话：**对象跟着线程走，套间随你**。要跨线程就把数据（`LiveHit` / `TargetSeed` / dict）带过去重新取元素，别把 `Element` 当快递。
+
 ## 错误模型
 
 ```python
@@ -604,6 +617,8 @@ from spycore.uiapp.errors import UiaError, UiaStale, UiaNotFound, UiaPatternUnsu
 `classify(exc, op=...)` 把 comtypes 的 COMError 转成上面这些；`UiaStale` 表示元素已失效（重试无意义），`UiaPatternUnsupported` 表示控件不支持该 Pattern（不是失败）。
 
 **关窗/杀进程后的语义（0.2.2 起）**：provider 对已死元素回的是 `E_ACCESSDENIED (0x80070005)`，和真 UIPI 拦截同一个 HRESULT。本层会在出错路径上再做一次反向探测（拿同一元素读 ProcessId）：读得到 → 真权限问题，报 `UiaAccessDenied`；读不到 → 元素已不可达，报 **`UiaStale`**。所以「拿 `UiaStale` 分支去重定位」现在能正常收到信号。代价只在出错时多一次跨进程读，正常读取不受影响。
+
+**窗口/子控件被销毁、进程还活着（`0.8.0` 起）**：这条路上 provider **不报错**，而是乖乖回空值 —— `name` 给 `''`、`rect` 给全零、`is_enabled` 给 True。以前这会被当成「这个控件本来就没名字」，与「不把读不到当成没有」的承诺正好相反。现在本层对每条属性记一笔「以前读到过非空值」，之后再读到空值时探一次 `IsWindow(NativeWindowHandle)`：句柄没了就抛 `UiaStale('元素已不可达（原生窗口/控件已销毁，进程仍在）')`；`same()` 在 `CompareElements` 回 False 且任一方句柄已没时同样抛 `UiaStale`；`wait_gone` 也会因此正常返回 True 而不是超时。从没读到过非空值的新元素不探、不误报（空名字窗口照样是合法的空名字）。门禁 `tests/test_stale_hwnd_destroy.py` 4 条，用真 `CreateWindowExW` 建 HWND 再 `DestroyWindow`。
 
 ## 不做什么（明确边界，省得对照老包挑刺）
 
@@ -624,8 +639,12 @@ from spycore.uiapp.errors import UiaError, UiaStale, UiaNotFound, UiaPatternUnsu
 ## 兼容性与弃用（0.3.0 起，0.3.1 改为全包扫描）
 
 **公开面是写下来的，不是猜的。** 包里每个模块都有显式 `__all__`；全包扫描下来
-**28 个模块**（其中 25 个公开）+ 3 个显式声明的内部模块，共 **229 个公开名字**（0.4.0 加 `screen.monitor_dpis`，并补记此前漏记的 `screen.refresh_thread_dpi_state`），
+**29 个模块（其中 26 个公开）+ 3 个显式声明的内部模块，共 235 个公开名字**
+（0.7.0 加 `diag`；0.4.0 加 `screen.monitor_dpis` 并补记此前漏记的
+`screen.refresh_thread_dpi_state`），
 清单落在 `pkg/api_surface.txt`（人读版 `pkg/API.md`，两份都是自动生成、别手改）。
+门禁除了比对快照，还盯着 README 里的数字：写错版本号或模块/名字个数就红
+（`tests/test_readme_counts.py`）。
 
 **模块范围靠发现，不靠清单。** 从 `spycore` 包根往下遍历所有非下划线模块——
 新加一个模块不会被漏掉，只会被要求表态。0.3.0 用的是手写 13 个模块的白名单，
@@ -702,6 +721,17 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 <a id="changelog"></a>
 
 ## 版本
+
+### 0.8.0（2026-12-28）
+
+主题：**把独立验收报的 5 条问题闭环**。一条真缺陷（销毁后静默失效）修到源头并补 4 条真 HWND 回归；两条计量/契约口径写进文档成为可复跑规则；一条性能项实测后判定「不值得改」并把原因写下来；一条文档自相矛盾加机器门禁。公开面一个名字都没动（仍 29 模块 / 235 名字）。
+
+- **修 `S1-1`：窗口/子控件销毁后静默失效**（严重级，唯一一条）。以前 provider 对已死元素不报错，只回空值：`name` 变 `''`、`rect` 变全零、`is_enabled` 变 True、`same()` 回 False 不抛、`wait_gone` 超时——和 README「不把读不到当成没有」正相反。现在 `element.py` 给每条属性记「以前读到过非空值」，之后再读到空值时探一次 `IsWindow(NativeWindowHandle)`，句柄没了抛 `UiaStale`；`same()`、`wait._alive` 同样接这条判据。从没读到过非空值的新元素不探、不误报。门禁 `tests/test_stale_hwnd_destroy.py` 4 条，真 `CreateWindowExW` + `DestroyWindow`。
+- **`S2-1` 查清后不改**：独立验收量到 `find_first(name=...)` 稳定 1.12×。拆解基准 `bench/find_first_probe.py` 显示差别在 provider 侧：`raw_children()` 一次枚举整层 1.54 ms、单次 `name` 只有 0.019 ms、walker 三跳 0.83 ms，而老包与 provider 的 `FindFirst` 单次就在 0.77~1.48 ms 之间随忙率漂。试过在 `locator.find_first` 前插 raw walker 早停：全量测下来没有更快，反而在深度 1 上多一次整层枚举、并让两条既有契约（深度 1 只发一次 `FindFirst(Children)`、控件视图命中不许多走 raw）变红。**结论：撤销该改动，这一层保持一次条件搜索**，理由与实测数字写在此处和代码注释里，不留给下一个人重走一遍。
+- **`S2-2` 计量口径**：新增「连续调用和间断调用必须分开报」一节，附独立验收的两种比值，要求性能结论按两列分别给并附忙率——混成均值会凭空造出领先或落后。
+- **`S3-1` 文档自相矛盾**：现状段写 29 模块 / 235 名字，「兼容性与弃用」节还留着 0.4.0 的 28 / 229。已改文，并新增 `tests/test_readme_counts.py` 3 条：从 `api_surface.txt` 数出公开名字总数与现状段对齐、现状段不许再出现 `28 个模块` / `229`（历史章节里的旧数字是当时事实，不动）。
+- **`S3-2` 套间契约**：新增「套间契约」一段——护栏管对象跨线程，不管套间；MTA 里 `Runtime.bind()` 合法，`SPYCORE_STRICT_THREAD=1` 只对「A 线程的 `Element` 拿到 B 线程用」抛 `UiaWrongThread`。
+- 门禁：源码树 **1592 passed / 30 skipped / 410 subtests**（0.7.0 的 1585 + 新增 7 条）。
 
 ### 0.7.0（2026-12-28）
 

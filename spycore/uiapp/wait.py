@@ -13,6 +13,7 @@ from __future__ import annotations
 import time
 
 from .errors import UiaError, UiaTimeout, classify, is_stale
+from .element import hwnd_gone
 from .props import PROPERTY_IDS, live_value
 
 #: 紧凑轮询（``interval=0``）轮空多少次后开始退避，以及退避两档的睡眠时长。
@@ -67,6 +68,13 @@ def _alive(element) -> bool:
         if is_stale(translated):
             return False
         raise translated from exc
+    # 属性读得动，不等于元素还在：Win32 provider 对已销毁的 HWND 照常回默认值
+    # （外部验收 S1-1）。轮询本来就在等，多探一次原生句柄不亏。
+    try:
+        if hwnd_gone(element):
+            return False
+    except Exception:                        # noqa: BLE001 - 探不动按「没证据」算
+        pass
     return True
 
 

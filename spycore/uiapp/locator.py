@@ -601,6 +601,11 @@ def find_one(parent, level: Level | None = None, **conditions):
     if level.needs_filter or level.found_index not in (0, 1):
         return _pick(find_all(parent, level), level.found_index)
     if level.depth == 1:
+        # 只发一次 FindFirst(Children)。0.8.0 试过在前面插一条 raw walker 早停
+        # （`_walker_first`），实测并不更快：Win32 静态窗 3 个子级下 walker 三跳
+        # 合计 0.83 ms，provider 的单次 FindFirst 0.82~1.48 ms 随机器忙率浮动，
+        # 两者在噪声内。而插进去会多一次 raw_children（1.54 ms/层），大窗口上是
+        # 纯亏 —— 所以撤销，这一层保持「一次条件搜索」。
         hit = parent.find_first(scope=SCOPE_CHILDREN, cached=False, **level.exact())
         if hit is not None:
             return hit

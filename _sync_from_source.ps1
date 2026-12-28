@@ -25,6 +25,7 @@ $tests = @(
     'test_typelib_cache.py', 'test_lazy_entry.py',
     'test_examples_run.py', 'test_api_docs_coverage.py',
     'test_diag.py',
+    'test_stale_hwnd_destroy.py', 'test_readme_counts.py',
     '__init__.py'
 )
 
@@ -61,6 +62,8 @@ Copy-Item "$src\bench\find_cached_ab.py" "$dst\bench\find_cached_ab.py" -Force
 Copy-Item "$src\bench\root_roster_ab.py" "$dst\bench\root_roster_ab.py" -Force
 Copy-Item "$src\bench\batch_props_ab.py" "$dst\bench\batch_props_ab.py" -Force
 Copy-Item "$src\bench\children_ab.py" "$dst\bench\children_ab.py" -Force
+Copy-Item "$src\bench\mixed_scale_branch.py" "$dst\bench\mixed_scale_branch.py" -Force
+Copy-Item "$src\bench\find_first_probe.py" "$dst\bench\find_first_probe.py" -Force
 
 Get-ChildItem "$dst\tests\*.py" -ErrorAction SilentlyContinue | Remove-Item -Force
 foreach ($t in $tests) {
