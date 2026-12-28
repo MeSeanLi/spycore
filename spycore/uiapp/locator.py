@@ -75,6 +75,7 @@ __all__ = [
 import re
 import time
 
+from . import diag
 from .props import (CONTROL_TYPE_IDS, CONTROL_TYPE_LEGACY_IDS,
                     CONTROL_TYPE_LEGACY_NAMES, control_type_id)
 from .runtime import SCOPE_CHILDREN, SCOPE_DESCENDANTS
@@ -508,7 +509,9 @@ def find_all(parent, level: Level) -> list:
     """
     if level.depth:
         kept = _probe_candidates(parent, level)
-        if kept is not None:
+        if kept is None:
+            diag.record('locator.probe_fallback')      # 探候选不适用，退逐层
+        else:
             if len(kept) == 1 and max(1, level.found_index) == 1:
                 return kept
             if not kept:
@@ -612,7 +615,9 @@ def find_one(parent, level: Level | None = None, **conditions):
         if quick:
             return _pick(quick, level.found_index)
         kept = _probe_candidates(parent, level)
-        if kept is not None:
+        if kept is None:
+            diag.record('locator.probe_fallback')      # 探候选不适用，退逐层
+        else:
             if len(kept) == 1:
                 return kept[0]
             if not kept:

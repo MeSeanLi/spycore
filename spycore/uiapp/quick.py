@@ -17,6 +17,7 @@ import threading
 
 import comtypes
 
+from . import diag
 from .element import Element, _alive
 from .errors import UiaStale
 from .runtime import drop_thread_runtime, thread_runtime
@@ -345,6 +346,7 @@ def _element_by_title(hwnd: int, title: str) -> Element | None:
     try:
         el = element_from_handle(hwnd)
     except Exception:                         # noqa: BLE001  快路失败就退回慢路
+        diag.record('quick.hwnd_fastpath_fail')
         return None
     if el is None:
         return None
@@ -352,6 +354,7 @@ def _element_by_title(hwnd: int, title: str) -> Element | None:
         if el.name == title:
             return el
     except Exception:                         # noqa: BLE001  读不到名字就退回慢路
+        diag.record('quick.hwnd_fastpath_fail')
         return None
     return None
 

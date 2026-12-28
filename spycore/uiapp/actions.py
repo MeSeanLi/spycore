@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections import namedtuple
 import warnings
 
+from . import diag
 from . import input as _input
 from .patterns import PATTERN_IDS
 
@@ -127,6 +128,7 @@ def _click(element, *, button='left', count=1, human=None, hold=0.0):
             try:
                 _call(pattern, member, ())
             except Exception:              # noqa: BLE001  模式存在但拒绝执行
+                diag.record('action.pattern_refused')
                 continue
             if wants_human:
                 _warn_human_ignored(element, pattern_name)
@@ -137,6 +139,7 @@ def _click(element, *, button='left', count=1, human=None, hold=0.0):
     if hold:
         kwargs['hold'] = hold
     _input.click_center(_rect(element), **kwargs)
+    diag.record('action.point_fallback')
     return 'point'
 
 

@@ -20,6 +20,7 @@ __all__ = [
 
 import threading
 
+from . import diag
 from . import typelib
 from .props import PROPERTY_IDS, build_tree_cache_request
 
@@ -54,6 +55,7 @@ def _create_uia(uia_mod):
             clsctx=comtypes.CLSCTX_ALL,
         )
     except Exception:
+        diag.record('runtime.create_fallback')
         import comtypes.client as cc
         return cc.CreateObject(uia_mod.CUIAutomation, interface=uia_mod.IUIAutomation)
 

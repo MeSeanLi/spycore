@@ -121,6 +121,13 @@
   grab_window	function	截一个窗口（``PrintWindow`` + ``PW_RENDERFULLCONTENT``）：被遮住也能拿到内容。
   save_bmp	function	存成 BMP，返回写入字节数。
   virtual_screen	function	虚拟屏幕矩形 ``(left, top, width, height)``（物理像素）。
+[spycore.uiapp.diag] 6 个
+  REASONS	value	dict 常量（9 项）
+  counters	function	当前计数快照（拷贝，改它不影响内部状态）。
+  describe	function	把键翻译成人话；未登记的键返回一句带「未登记」的说明，方便直接贴进报告。
+  record	function	记一笔降级。键应在 :data:`REASONS` 里；未知键也记（不抛），但门禁会红。
+  reset	function	清零。测试与长跑业务分段统计时用。
+  total	function	所有降级次数之和。为 0 表示这一段业务全程走的是快路。
 [spycore.uiapp.element] 1 个
   Element	class	一个 UIA 元素的句柄。线程绑定：只在持有它的 COM 线程上使用。
 [spycore.uiapp.errors] 15 个

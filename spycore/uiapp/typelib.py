@@ -39,6 +39,8 @@ from __future__ import annotations
 __all__ = ()
 
 import importlib.util
+
+from . import diag
 import json
 import marshal
 import os
@@ -160,6 +162,7 @@ def _cache_store(module_name: str, path: Path, declared: str, code) -> None:
         tmp.write_bytes(blob)
         os.replace(tmp, target)
     except (OSError, ValueError, TypeError):
+        diag.record('typelib.cache_unwritable')
         return
 
 
@@ -186,7 +189,9 @@ def _load_compat(module_name: str, path: Path, *, register: bool = True):
     module._spycore_check_version = _check_version_compat   # noqa: SLF001 - 生成物要调
     if register:
         sys.modules[module_name] = module
-    if cached is not None:
+    if cached is None:
+        diag.record('typelib.cache_miss')      # 首跑或源变了：重编译
+    else:
         exec(cached, module.__dict__)                          # noqa: S102 - 我们自己的生成物
         return module
     text = path.read_text(encoding='utf-8')

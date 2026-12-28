@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`0.6.0`，API 已冻结（全包扫描，28 个模块 / 229 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`0.7.0`，API 已冻结（全包扫描，29 个模块 / 235 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -27,10 +27,10 @@
 
 ```powershell
 # 直接装 GitHub Release 上的轮子
-pip install https://github.com/MeSeanLi/spycore/releases/download/v0.6.0/spycore-0.6.0-py3-none-any.whl
+pip install https://github.com/MeSeanLi/spycore/releases/download/v0.7.0/spycore-0.7.0-py3-none-any.whl
 
 # 或先下载再离线装（comtypes / psutil 需能装得上或已预装）
-pip install spycore-0.6.0-py3-none-any.whl
+pip install spycore-0.7.0-py3-none-any.whl
 ```
 
 从源码装（本仓库即发布仓库，只安装 `spycore` 包）：`pip install .`
@@ -85,6 +85,7 @@ python examples\01_hello_uia.py
 | `07_events.py` | 事件：先 `prewarm()` 付掉首注册开销，再 `listen_nowait` | 无 |
 | `08_capture_template.py` | 截图 + 按图找点，用「自匹配」（命中必须是 1.0 分）自校验 | 无 |
 | `09_point_probe.py` | 屏幕点 → 元素；顺带打印每块屏 DPI 与虚拟屏 | 无 |
+| `10_diag.py` | 降级自暴露：这一段里哪条快路没走成 | 无 |
 | `demo.py`（`pkg/examples/`） | 老示例：找个窗口、建树、打印后代 | 窗口标题存在 |
 
 
@@ -701,6 +702,15 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 <a id="changelog"></a>
 
 ## 版本
+
+### 0.7.0（2026-12-28）
+
+主题：**失败归因统一——每条降级路径都自己留痕**。这一版动的是可观测性，正常路径一行没改；公开面**加**了一个模块（29 模块 / 235 名字），没有改名、没有删名。
+
+- **新增 `spycore.uiapp.diag`**：`record(reason)` 记一笔降级，`counters()` 拿快照，`reset()` 清零，`total()` 看总数，`describe(key)` 把键翻成人话，`REASONS` 是全集。**永不抛**（计数不许反过来打断自动化），线程安全（单锁，键很少），只有降级才记（正常路径不进，免得计数器变性能日志还拖慢快路）。
+- **九条降级路埋点**：模式动作被拒（`action.pattern_refused`）、退坐标点击（`action.point_fallback`）、comtypes 快路建 IUIAutomation 失败（`runtime.create_fallback`）、类型库缓存未命中与缓存不可写（`typelib.cache_miss` / `typelib.cache_unwritable`）、句柄反查失败（`quick.hwnd_fastpath_fail`）、探候选不适用退逐层（`locator.probe_fallback`）、多屏 DPI 不一致与判不出来（`screen.fastpath_off_mixed` / `screen.fastpath_off_unknown`）。最后两条只在**掉下快路那一刻**记一笔，不在 2 秒 TTL 的热路上反复涨数。
+- **门禁双向对齐**（`tests/test_diag.py`，10 条）：扫源码所有 `diag.record('键')` 的 AST 调用，断言「埋了的键都登记了」「登记的键都有人埋」——防「加了埋点忘了登记」和「登记了没埋」两种假承诺；另有真路径测试（Tk 靶窗上点一次按钮，退坐标就必须涨 1，走模式路径就不许涨）。
+- 门禁：源码树 **1585 passed / 30 skipped / 409 subtests**；发布树同步新增 `test_diag.py` 与 `examples/10_diag.py`。
 
 ### 0.6.0（2026-12-28）
 

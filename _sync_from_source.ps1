@@ -24,6 +24,7 @@ $tests = @(
     'test_rect_win32_live.py', 'test_api_surface.py', 'api_surface_util.py',
     'test_typelib_cache.py', 'test_lazy_entry.py',
     'test_examples_run.py', 'test_api_docs_coverage.py',
+    'test_diag.py',
     '__init__.py'
 )
 

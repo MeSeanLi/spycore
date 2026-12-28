@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import ctypes
+
+from . import diag
 import threading
 import time
 
@@ -227,6 +229,11 @@ def _monitors_all_96() -> bool:
         return verdict
     dpis = monitor_dpis()
     result = bool(dpis) and all(v == 96 for v in dpis)
+    if not result and _scale_all_96[0] is not False:      # 只在「掉下快路」那一刻记一笔
+        if dpis:
+            diag.record('screen.fastpath_off_mixed')
+        else:
+            diag.record('screen.fastpath_off_unknown')
     _scale_all_96[0] = result
     _scale_all_96[1] = now
     return result
