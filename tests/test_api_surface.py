@@ -28,9 +28,24 @@ class ApiSurfaceTest(unittest.TestCase):
             on_disk = fh.read()
         if on_disk == snapshot:
             return
+        # `__version__` 的**取值**不算公开面：源码树里是 '0.0.0+source'（包没装），
+        # 在装过包的 venv 里跑同一份 sdist 源码会变成 '0.8.1'（importlib.metadata
+        # 读的是环境里的 distribution）。名字集合没变，独立验收在 sdist 树里跑门禁
+        # 时就卡在这一行（报告 S3-2）。所以比对时两边都剔掉这一行，只要求各恰好
+        # 一行（名字还在、说明还在，值不锁）。
+        def strip_version(text):
+            lines = text.splitlines()
+            kept = [ln for ln in lines if '__version__\tvalue\t' not in ln]
+            return kept, len(lines) - len(kept)
+        disk_lines, disk_ver = strip_version(on_disk)
+        now_lines, now_ver = strip_version(snapshot)
+        self.assertEqual(disk_ver, 1, '快照里应当恰好有一行 __version__')
+        self.assertEqual(now_ver, 1, '现算结果里应当恰好有一行 __version__')
+        if disk_lines == now_lines:
+            return
         import difflib
         diff = '\n'.join(difflib.unified_diff(
-            on_disk.splitlines(), snapshot.splitlines(),
+            disk_lines, now_lines,
             fromfile='pkg/api_surface.txt', tofile='现算', lineterm=''))
         self.fail('公开面和快照不一致。若是有意改面，请跑 '
                   '`python _team/api_surface.py` 更新快照并一起提交：\n' + diff)
