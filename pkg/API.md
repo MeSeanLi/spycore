@@ -108,9 +108,10 @@
   Node	class	一个控件节点的快照。无 COM 引用，可跨线程、可序列化。
   build_tree	function	展开 ``root`` 的子树。
   node_from	function	从一个（通常已缓存的）Element 取快照。属性读取顺序按缓存局部性排。
-[spycore.uiapp.actions] 16 个
+[spycore.uiapp.actions] 17 个
   Action	class	Action(name, pattern, member, args)
   ActionUnsupported	class	这个元素做不了这个动作（能力边界，不是程序错误）。
+  VERIFY_MODES	value	tuple 常量（3 项）
   action	function	造一个动作对象。``pattern``/``member`` 为空时按元素级动作分派。
   apply	function	执行一个动作；不认识/做不到都抛 :class:`ActionUnsupported`。
   can_apply	function	只问不动：这个元素支不支持这个动作（界面用来灰按钮）。
@@ -139,7 +140,7 @@
   save_bmp	function	存成 BMP，返回写入字节数。
   virtual_screen	function	虚拟屏幕矩形 ``(left, top, width, height)``（物理像素）。
 [spycore.uiapp.diag] 6 个
-  REASONS	value	dict 常量（9 项）
+  REASONS	value	dict 常量（12 项）
   counters	function	当前计数快照（拷贝，改它不影响内部状态）。
   describe	function	把键翻译成人话；未登记的键返回一句带「未登记」的说明，方便直接贴进报告。
   record	function	记一笔降级。键应在 :data:`REASONS` 里；未知键也记（不抛），但门禁会红。
@@ -217,10 +218,11 @@
   interface_name	function	PatternId -> 强类型接口名（在 ``comtypes.gen.UIAutomationClient`` 里取）。
   pattern_id	function	名字 -> PatternId（全量），未知返回 0。
   pattern_name	function	PatternId -> 名字（全量反查），未知返回空串。
-[spycore.uiapp.props] 13 个
+[spycore.uiapp.props] 14 个
   CONTROL_TYPE_LEGACY_IDS	value	dict 常量（41 项）
   CONTROL_TYPE_LEGACY_NAMES	value	dict 常量（41 项）
   ELEMENT_VALUED_PIDS	value	frozenset 常量（5 项）
+  IDENTITY_FIELD_KEYS	value	tuple 常量（5 项）
   PROPERTY_IDS	value	dict 常量（16 项）
   PROPERTY_NAME_PIDS	value	dict 常量（40 项）
   build_tree_cache_request	function	整树缓存请求的**唯一**构造点。
@@ -231,7 +233,7 @@
   live_value	function	从原始 IUIAutomationElement 实时取一个属性。
   normalize	function	把实时值与缓存值统一成同一口径，两条路径必须过这个函数。
   rect_size	function	``(left, top, right, bottom)`` -> ``(宽, 高)``，负值归零。
-[spycore.uiapp.quick] 14 个
+[spycore.uiapp.quick] 18 个
   com_apartment	function	在当前线程建 COM 套间，退出时还原。可嵌套（``CoInitialize`` 计数）。
   element_from_cursor	function	当前光标下的元素（老库 ``ControlFromCursor``）。需在当前线程 COM 上下文里用。
   element_from_handle	function	窗口句柄对应的元素（老库 ``ControlFromHandle``）。需在当前线程 COM 上下文里用。
@@ -241,10 +243,14 @@
   identify	function	把一个元素压成纯数据 ``{type, name, aid, class_name, runtime_id}``。
   peek_at_cursor	function	自带 COM 上下文的「光标下是什么」：纯数据，任意线程可调。
   peek_at_point	function	自带 COM 上下文的点探：返回 :func:`identify` 的纯数据，任意线程可调。
+  rect_cross_check	function	窗口元素的矩形：读 UIA 的，再与 Win32 对一遍，不一致就打标。
   root_children	function	桌面直接子级，通常就是顶层窗口。调用方自己管 COM 上下文。
   root_element	function	桌面根元素（当前线程，需在 :func:`com_apartment` 里用）。
   top_level	function	一次问完顶层窗口的身份：``[{type, name, aid, class_name, runtime_id}]``。
   warmup	function	在当前线程做一次「绑定类型库 + 取桌面根」的空转，返回是否成功。
+  win32_class_name	function	窗口类名（``GetClassNameW``）；读不到返回空串。
+  win32_process_id	function	窗口所属进程 id（``GetWindowThreadProcessId``）；读不到返回 0。
+  win32_rect	function	窗口矩形 ``(left, top, right, bottom)``；句柄不在了返回 ``None``。
   window	function	按顶层窗口名**精确**取到**元素**（不是身份数据）；没有返回 ``None``。
 [spycore.uiapp.runtime] 3 个
   Runtime	class	IUIAutomation 的唯一持有者。仅在 COM 工作线程上创建与使用。

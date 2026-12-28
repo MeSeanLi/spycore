@@ -19,7 +19,7 @@
 - 默认只缓存 7 个建树必需属性，其余属性按需现问 —— 缓存请求越瘦，provider 越省
 - 错误统一成 `UiaError` 家族（`UiaStale` / `UiaNotFound` / `UiaPatternUnsupported` …），不把「读不到」当成「没有」
 
-> 状态：`1.0.0`，API 已冻结（全包扫描，29 个模块 / 235 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
+> 状态：`1.1.0`，API 已冻结（全包扫描，29 个模块 / 241 个公开名字）。第一个消费者是桌面控件侦察工具 GlobalControlSpy。变更见文末「版本」。
 
 ## 安装
 
@@ -111,6 +111,9 @@ python examples\01_hello_uia.py
 | 读文本 | `el.text()`（Text 正文 → Value → Name）、`el.document_text()`（只要 Text 正文，没有就抛 `UiaPatternUnsupported`） |
 | 动作（通用） | `uiapp.actions.apply(el, action)`；动作对象可以直接用现成常量 `actions.INVOKE / CLICK / DOUBLE_CLICK / RIGHT_CLICK / SET_FOCUS / EXISTS / EXPAND / COLLAPSE / TOGGLE / SELECT / SET_VALUE`，或用 `actions.action(name, pattern=, member=, args=)` 自造。`can_apply(el, action)` 只问不动（界面灰按钮用） |
 | 动作（成品） | `actions.select / toggle / expand / collapse / set_value(el, 'x') / get_value / close_window`，另有 `is_selected / toggle_state / expand_state` |
+| 动作可带校验（1.1.0） | `actions.click(el, verify='none'|'alive'|'identity')`；`identity` 动作后比对身份并抛 `UiaStale`，代价见「版本」1.1.0 表 |
+| 只带回身份五项（1.1.0） | `win.find_all(cached=True, fields=props.IDENTITY_FIELD_KEYS)`；`fields=None` 与旧版逐字一致 |
+| 与 Win32 对账（1.1.0） | `quick.rect_cross_check(el)`、`quick.win32_rect(hwnd)` / `win32_class_name` / `win32_process_id`；不一致记 `diag` 但仍返回 UIA 值 |
 | 等待 | `uiapp.wait.wait_until(pred, timeout=5)`、`wait_exists(el)`、`wait_gone(el)`；等不到抛 `UiaTimeout` |
 | 窗口控制 | `uiapp.window.foreground / show / minimize / maximize / rect / title / close`，参数可以是 `Element` 或 `int` 句柄 |
 | 长任务放线程 | `uiapp.worker.UiaWorker`、`com_runtime.ComWorker`、`live_access.live_worker()` |
@@ -649,8 +652,10 @@ from spycore.uiapp.errors import UiaError, UiaStale, UiaNotFound, UiaPatternUnsu
 ## 兼容性与弃用（0.3.0 起，0.3.1 改为全包扫描）
 
 **公开面是写下来的，不是猜的。** 包里每个模块都有显式 `__all__`；全包扫描下来
-**29 个模块（其中 26 个公开）+ 3 个显式声明的内部模块，共 235 个公开名字**
-（0.7.0 加 `diag`；0.4.0 加 `screen.monitor_dpis` 并补记此前漏记的
+**29 个模块（其中 26 个公开）+ 3 个显式声明的内部模块，共 241 个公开名字**
+（1.1.0 加 `quick.win32_rect` / `win32_class_name` / `win32_process_id` /
+`rect_cross_check`、`props.IDENTITY_FIELD_KEYS`、`actions.VERIFY_MODES`；
+0.7.0 加 `diag`；0.4.0 加 `screen.monitor_dpis` 并补记此前漏记的
 `screen.refresh_thread_dpi_state`），
 清单落在 `pkg/api_surface.txt`（人读版 `pkg/API.md`，两份都是自动生成、别手改）。
 门禁除了比对快照，还盯着 README 里的数字：写错版本号或模块/名字个数就红
@@ -731,6 +736,48 @@ Apache License 2.0，见仓库根目录 `LICENSE`。Copyright 2026 MeSeanLi。
 <a id="changelog"></a>
 
 ## 版本
+
+### 1.1.0（2026-12-28）
+
+主题：**给「点了之后那一下」补上可选的校验，给攒批读属性补上可裁的字段集，给 Win32 快路补上对账**。公开面**只加不改不删**（29 模块 / 235 → **241** 名字），1.0.0 写的每一行行为逐字保留——新能力全部走**默认值不变**的可选参数。
+
+三件事的出处都不是拍脑袋：它们来自另一个产品（GCS）在这套库上实测暴露的真空——“单击零等待”那一档**根本不判控件死活**，`Invoke` 拿到 pattern 就发，窗口没了照样发；批量调用时每个节点 16 项属性各来一次跨进程往返，是那一侧唯一能线性压掉的开销。
+
+**① 三档动作校验 `verify=`**（`actions.click / double_click / right_click / apply`）
+
+| 档位 | 校验什么 | 代价（缓存树元素常态） | 适合 |
+| --- | --- | --- | --- |
+| `'none'`（默认） | 什么都不验，拿到 pattern 就发 | 基线 0.697 ms | 批量脚本、确信界面没动 |
+| `'alive'` | 动作**前**判窗口句柄还在（`IsWindow`） | **+0.013 ms** | 想挡住“窗口已经没了” |
+| `'identity'` | 动作前取身份指纹（缓存树里白拿 RuntimeId）、动作**后**再读一次比对 | **+0.079 ms**（+11%） | 人手动一两下、必须知道“点到的是不是同一个” |
+
+`identity` 补的正是「动作后不校验」那个真空：`alive` 只判窗口在不在，**控件被重建会放行**；`identity` 在这种情况下抛 `UiaStale`（错误信息里带「重建」），调用侧据此分支到重新定位。实时元素（`cached=False`）上 `identity` 要现读两次，代价升到 +0.669 ms（+92%），这是它的最坏情形，已在 README 里写明而不是藏起来。
+
+实测脚本 `bench/verify_tiers.py`：每档 300 次、**每轮随机打乱档位顺序**、同轮配对取差值。第一版按固定顺序轮转曾量出 `alive +0.232 ms` 的假象，改随机后消失——顺序偏差不是档位成本，这条写进脚本注释。基准里 `'none'` 三档都走 `Invoke`，所以差值不含鼠标移动。
+
+`identity` 拿不到 RuntimeId（少数 provider 回空序列）时**记 `diag` 的 `action.verify_no_id` 并降级为存活校验**，不假装验过；非法档位值抛 `ActionUnsupported`，不静默当成 `'none'`。
+
+**② 建树/查找按字段裁缓存 `fields=`**（`prime_subtree` / `find_all` / `descendants` / `runtime.cache_request_for`）
+
+`props.IDENTITY_FIELD_KEYS` 是身份五项（`runtime_id, name, class_name, control_type, rect`）。`fields=None`（默认）取的就是 1.0.0 那两份固定请求**本身**，行为逐字一致；给了字段集才按它构造，并且同字段集共用一个请求实例。
+
+```python
+from spycore.uiapp.props import IDENTITY_FIELD_KEYS
+rows = win.find_all(cached=True, fields=IDENTITY_FIELD_KEYS)   # 只带回身份五项
+```
+
+省的是 provider 每节点每项的往返——命中面越大越值。未知属性名抛 `ValueError` 并点出名字，空集抛 `ValueError`，裸字符串抛 `TypeError`（`fields='name'` 是写错了，不是“一个字段”）。注意：非缓存查找不问缓存请求，`fields` 只对 `cached=True` 有意义。
+
+**③ Win32 捷径与对账**（`quick.win32_rect / win32_class_name / win32_process_id / rect_cross_check`）
+
+`rect_cross_check(element)` 拿 UIA 的矩形与 `GetWindowRect` 比：UIA 仍是权威，不一致时**记 `diag` 的 `win32.rect_mismatch` 并照旧返回 UIA 的值**；句柄读不到记 `win32.hwnd_unreadable`。这是给“两种来源打架”留证据，不是替换取值来源。
+
+**④ 事件增量样例**（`bench/event_recipes.py`，可直接抄）
+
+三种变化各一段：`child_added` / `child_removed` / `property_changed`，全部**带兜底重枚举**。为什么必须带兜底，这一版的实测给了硬答案——WinForms 靶窗走 MSAA 桥，**三种变化一条事件都不来**（0/0/0），只能靠兜底：重枚举那一个支 **9.07~12.86 ms**。所以样例的写法是「事件来了就走增量，没来就重枚举」，而不是假设事件一定会来。
+
+- 门禁（本版）：源码树 **1620 passed / 30 skipped / 414 subtests**（pyflakes OK、死属性 0 处）；新增 `tests/test_v110_verify_fields.py` 20 条 + `tests/test_v110_verify_live.py` 5 条真机用例。
+- 发现并修掉的自身缺陷：`find_all(cached=False)` 一度会白取一次缓存请求，让 10 条既有 `depth` 用例（替身不实现缓存请求）直接红；改成只在 `cached=True` 时才取，非缓存路径回到 1.0.0 的行为。
 
 ### 1.0.0（2026-12-28）
 

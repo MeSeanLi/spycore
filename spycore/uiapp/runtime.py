@@ -71,6 +71,8 @@ class Runtime:
         self._true_condition = None
         self._walker = None
         self._raw_walker = None
+        #: 1.1.0：按字段集缓存的请求实例（字段集不变就同用一份）。
+        self._request_by_fields: dict = {}
 
     # ---------------------------------------------------------------- 绑定
 
@@ -176,6 +178,37 @@ class Runtime:
             # IsControlElement。两份实现分头维护就会漏掉 Mode=Full 这类前提。
             self._subtree_request = build_tree_cache_request(self.uia)
         return self._subtree_request
+
+    def cache_request_for(self, fields, *, scope=None):
+        """按字段集取缓存请求（同字段集共用一个实例）。
+
+        ``fields=None`` 一律退回 1.0.0 的两份固定请求（16 项 / 建树 7 项），
+        行为与旧版完全一致；给了字段集就按它构造，并**只**请求这些项。
+        字段集是本项目里唯一能线性压掉 provider 成本的口子（见
+        :data:`spycore.uiapp.props.IDENTITY_FIELD_KEYS` 的实测备注）。
+
+        ``scope`` 传 :data:`SCOPE_SUBTREE` 得到「一次带整棵子树」的请求；
+        不传时与 :attr:`cache_request` 同口径（只缓存命中的那一个元素）。
+        """
+        if fields is None:
+            if scope == SCOPE_SUBTREE:
+                return self.subtree_cache_request
+            return self.cache_request
+        if isinstance(fields, str):
+            raise TypeError('fields 要一个属性名可迭代对象，不是单个字符串')
+        names = tuple(str(k) for k in fields)
+        if not names:
+            raise ValueError('fields 不能为空')
+        key = (names, None if scope is None else int(scope))
+        got = self._request_by_fields.get(key)
+        if got is None:
+            got = build_tree_cache_request(self.uia, fields=names, scope=key[1])
+            self._request_by_fields[key] = got
+        return got
+
+    def subtree_cache_request_for(self, fields):
+        """同 :meth:`cache_request_for`，固定 ``TreeScope_Subtree``。"""
+        return self.cache_request_for(fields, scope=SCOPE_SUBTREE)
 
     # ---------------------------------------------------------------- 条件工厂
 

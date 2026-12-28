@@ -51,6 +51,9 @@ REASONS = {
     'locator.probe_fallback': '一次 Descendants 探候选不适用，退回逐层慢路',
     'screen.fastpath_off_mixed': '多屏 DPI 不一致，96 快路关闭（坐标改钉 per-monitor v2）',
     'screen.fastpath_off_unknown': 'DPI 判不出来，保守关闭 96 快路',
+    'action.verify_no_id': 'identity 档拿不到 RuntimeId（provider 给空序），降级为存活校验',
+    'win32.hwnd_unreadable': 'Win32 捷径读窗口句柄失败（句柄已销毁或不是窗口），退回 UIA 口径',
+    'win32.rect_mismatch': 'Win32 窗口矩形与 UIA 矩形不一致（DPI 上下文或遮罩状态异常），已按 UIA 采信并打标',
 }
 
 _LOCK = threading.Lock()

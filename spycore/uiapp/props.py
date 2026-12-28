@@ -44,6 +44,22 @@ TREE_PROPERTY_KEYS: tuple[str, ...] = (
 )
 TREE_PROPERTY_IDS: dict[int, None] = {PROPERTY_IDS[k]: None for k in TREE_PROPERTY_KEYS}
 
+#: 「只取身份」字段集（1.1.0）：整树采集只问这几项，其余属性走按需实时取值。
+#:
+#: 依据是邻线 GCS 侧的同机实测（2026-12-28）：瓶颈 100% 在 provider
+#: **每节点每项的跨进程往返**，读回来之后本地消费只占 1.3%~3.8%
+#: （427 节点：填充 3103 ms，读 6832 个属性 41 ms）。所以「少问」是线性收益：
+#: 每节点 16 项 → 4 项，任务管理器同口径 1672 ms 降到约四分之一。
+#:
+#: ``runtime_id`` 是 ``GetRuntimeId()`` 方法而不是 ``Current*`` 属性，成本与
+#: 一项属性同级；判级（``same`` / 失效复核）又要用它，所以默认带上。
+#: 想更省可以显式传 ``fields=IDENTITY_FIELD_KEYS[1:]``。
+#:
+#: 注意这条**不进** ``TREE_PROPERTY_KEYS``：那份是建树默认口径，改它要走评审。
+IDENTITY_FIELD_KEYS: tuple[str, ...] = (
+    'runtime_id', 'name', 'class_name', 'control_type', 'rect',
+)
+
 #: UIA 枚举值（不依赖类型库常量也能构造请求，值自 UIAutomationCore 1.0 起未变）。
 SCOPE_SUBTREE = 7
 MODE_FULL = 1
@@ -65,10 +81,36 @@ __all__ = [
     'ELEMENT_VALUED_PIDS',
     'PROPERTY_IDS',
     'PROPERTY_NAME_PIDS',
+    'IDENTITY_FIELD_KEYS',
 ]
 
+
+def _field_pids(fields) -> list[int]:
+    """属性名可迭代 → PropertyId 列表（保持给定顺序、去重）。
+
+    名字不认识就抛 ``ValueError`` 并**点出是哪几个**：悄悄少取一项会让
+    provider 少算一项，但调用方以为拿到了，读的时候才回空值 —— 那正是本项目
+    反复踩的「静默失效」，宁可在构造请求时就炸。
+    """
+    if isinstance(fields, str):
+        raise TypeError('fields 要一个属性名可迭代对象，不是单个字符串')
+    out: list[int] = []
+    unknown: list[str] = []
+    for key in fields:
+        pid = PROPERTY_IDS.get(str(key))
+        if pid is None:
+            unknown.append(str(key))
+        elif pid not in out:
+            out.append(pid)
+    if unknown:
+        raise ValueError('fields 里有不认识的属性名：' + '、'.join(unknown))
+    if not out:
+        raise ValueError('fields 不能为空')
+    return out
+
+
 def build_tree_cache_request(uia, *, raw_view: bool = False, extra_pids=(),
-                             omit_pids=()):
+                             omit_pids=(), fields=None, scope=None):
     """整树缓存请求的**唯一**构造点。
 
     NewUIA（``Runtime.subtree_cache_request``）与 gcs（``read_cache``）原先各写
@@ -87,13 +129,20 @@ def build_tree_cache_request(uia, *, raw_view: bool = False, extra_pids=(),
     判「算不算控件」）。``omit_pids`` 用来**回退到旧口径**：某个调用点历史上
     不请求某项（如索引路历来只取 6 项身份、不取 rect），显式排除它，避免
     统一基底把 provider 的每节点成本悄悄抬高。
+
+    ``fields``（1.1.0）：自定义要装进缓存的属性名（见
+    :data:`IDENTITY_FIELD_KEYS`）。不传就走建树的 7 项默认口径。传了就**只**
+    问这些项，其余属性照样能读，只是走按需实时取值。
+    ``scope``（1.1.0）：默认 `TreeScope_Subtree`；只缓存命中元素本身时传
+    ``1``（``TreeScope_Element``），与老 ``runtime.cache_request`` 同口径。
     """
     req = uia.CreateCacheRequest()
-    req.TreeScope = SCOPE_SUBTREE
+    req.TreeScope = SCOPE_SUBTREE if scope is None else int(scope)
     req.TreeFilter = uia.RawViewCondition if raw_view else uia.CreateTrueCondition()
     req.AutomationElementMode = MODE_FULL
+    base = list(TREE_PROPERTY_IDS) if fields is None else _field_pids(fields)
     drop = {int(p) for p in omit_pids}
-    for pid in dict.fromkeys(list(TREE_PROPERTY_IDS) + [int(p) for p in extra_pids]):
+    for pid in dict.fromkeys(base + [int(p) for p in extra_pids]):
         if pid in drop:
             continue
         req.AddProperty(pid)

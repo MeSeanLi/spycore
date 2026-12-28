@@ -26,6 +26,7 @@ $tests = @(
     'test_examples_run.py', 'test_api_docs_coverage.py',
     'test_diag.py',
     'test_stale_hwnd_destroy.py', 'test_readme_counts.py',
+    'test_v110_verify_fields.py', 'test_v110_verify_live.py',
     '__init__.py'
 )
 

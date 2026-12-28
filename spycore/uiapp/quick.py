@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+from ctypes import wintypes
 import threading
 
 import comtypes
@@ -44,7 +45,11 @@ __all__ = [
     'root_children',
     'root_element',
     'top_level',
+    'rect_cross_check',
     'warmup',
+    'win32_class_name',
+    'win32_process_id',
+    'win32_rect',
     'window',
 ]
 
@@ -467,3 +472,81 @@ def _quiet(getter):
         return getter()
     except Exception:
         return ''
+
+
+# ---------------------------------------------------- Win32 捷径（1.1.0）
+#
+# 窗口级的信息（矩形 / 类名 / 进程）走 Win32 是本机调用，比问 provider 便宜一个
+# 数量级；但**绕开 UIA 就等于绕开了它的口径**，所以每条捷径都配一次对账：
+# 与 UIA 不一致就打一笔 ``diag``，不静默采信 —— 0.8.x「读不到就回默认值」
+# 把失效伪装成正常，就是这么埋下的。
+
+_u32 = None
+
+
+def _user32():
+    global _u32
+    if _u32 is None:
+        _u32 = ctypes.WinDLL('user32', use_last_error=True)
+    return _u32
+
+
+def win32_rect(hwnd: int):
+    """窗口矩形 ``(left, top, right, bottom)``；句柄不在了返回 ``None``。
+
+    纯 Win32（``GetWindowRect``），不产生 COM 往返。只对**窗口级**句柄有意义：
+    子控件没有自己的 HWND，问它拿到的是所在窗口的矩形（这与 UIA 的
+    ``BoundingRectangle`` 不是一回事，别混用）。
+    """
+    hwnd = int(hwnd or 0)
+    if hwnd <= 0:
+        return None
+    rect = wintypes.RECT()
+    if not _user32().GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):
+        diag.record('win32.hwnd_unreadable')
+        return None
+    return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+
+
+def win32_class_name(hwnd: int) -> str:
+    """窗口类名（``GetClassNameW``）；读不到返回空串。"""
+    hwnd = int(hwnd or 0)
+    if hwnd <= 0:
+        return ''
+    buf = ctypes.create_unicode_buffer(256)
+    got = _user32().GetClassNameW(ctypes.c_void_p(hwnd), buf, 256)
+    if not got:
+        diag.record('win32.hwnd_unreadable')
+        return ''
+    return buf.value
+
+
+def win32_process_id(hwnd: int) -> int:
+    """窗口所属进程 id（``GetWindowThreadProcessId``）；读不到返回 0。"""
+    hwnd = int(hwnd or 0)
+    if hwnd <= 0:
+        return 0
+    pid = wintypes.DWORD()
+    _user32().GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+    return int(pid.value)
+
+
+def rect_cross_check(element):
+    """窗口元素的矩形：读 UIA 的，再与 Win32 对一遍，不一致就打标。
+
+    返回 UIA 那份（**UIA 是权威**：它知道的是元素，不只是窗口）。Win32 只用来
+    发现「口径分叉」——两边不一致说明 DPI 上下文或遮罩状态有异常，那一笔
+    ``win32.rect_mismatch`` 就是唯一的线索，别让它静默过去。
+    """
+    uia = tuple(element.rect)
+    try:
+        hwnd = int(element.native_window_handle or 0)
+    except Exception:                      # noqa: BLE001  读不到句柄就没法对账
+        diag.record('win32.hwnd_unreadable')
+        return uia
+    got = win32_rect(hwnd)
+    if got is None:
+        return uia
+    if got != uia:
+        diag.record('win32.rect_mismatch')
+    return uia

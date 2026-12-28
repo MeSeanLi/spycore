@@ -244,7 +244,7 @@ class Element:
     def is_cached(self) -> bool:
         return self._cache is not None
 
-    def prime_subtree(self) -> list['Element'] | None:
+    def prime_subtree(self, *, fields=None) -> list['Element'] | None:
         """一次调用拿到直接子级，且**每个子级自带整棵子树**的缓存。
 
         这是建树的主性能路径。逐层 ``FindAllBuildCache(Children)`` 是一层一
@@ -259,12 +259,18 @@ class Element:
 
         返回 ``None`` 表示 provider 不吃子树缓存（资源监视器会直接 E_FAIL），
         调用方照旧逐层枚举 —— 这是优化不是正确性，拿不到就慢着走。
+
+        ``fields``（1.1.0）：只把这些属性装进缓存。整树采集最该传
+        ``fields=IDENTITY_FIELD_KEYS``（RuntimeId/名字/类名/类型/矩形四项半）：
+        瓶颈是 provider「每节点每项」的往返，少问就线性变快，其余属性照样能
+        按需实时读。读缓存里没有的项会现问一次 provider，不会静默回空值。
         """
         self._guard_thread()
+        request = (self._runtime.subtree_cache_request if fields is None
+                   else self._runtime.subtree_cache_request_for(fields))
         try:
             array = self._raw.FindAllBuildCache(
-                SCOPE_CHILDREN, self._runtime.true_condition,
-                self._runtime.subtree_cache_request)
+                SCOPE_CHILDREN, self._runtime.true_condition, request)
         except Exception:                     # noqa: BLE001 - 失败退回慢路
             return None
         children = []
@@ -786,7 +792,7 @@ class Element:
         return rt.and_condition(*build) if build else rt.true_condition
 
     def find_all(self, *, scope: int = SCOPE_DESCENDANTS, cached: bool = True,
-                 depth: 'int | None' = None, **kwargs) -> list['Element']:
+                 depth: 'int | None' = None, fields=None, **kwargs) -> list['Element']:
         """按属性条件批量查找。``cached=True`` 时一次带回 16 个属性。
 
         provider 可能**整类拒绝**带缓存请求的 Find（实测资源监视器对
@@ -820,6 +826,10 @@ class Element:
           命中面很大时（成百上千）不要拿它当过滤网，改用更紧的 ``control_type``。
         - 传了 ``depth`` 就以它为准，忽略 ``scope``。
         - 祖先链用 ``parent()``（原始视图），与建树同一视图，不会错层。
+
+        ``fields``（1.1.0）：``cached=True`` 时只把这些属性装进缓存（见
+        :meth:`prime_subtree`）。命中面很大、随后又只用到身份四项时传
+        ``fields=IDENTITY_FIELD_KEYS``，省的是 provider 每节点每项的往返。
         """
         if depth is not None:
             if isinstance(depth, bool) or not isinstance(depth, int) or depth < 1:
@@ -828,11 +838,22 @@ class Element:
                 scope = SCOPE_CHILDREN          # 原生范围，provider 只管一层，无需裁剪
                 depth = None
         cond = self._condition(**kwargs)
+        request = None
+
+        def _request():
+            # 只在 cached=True 时才会被调用：非缓存查找不问缓存请求，
+            # 否则「refresh 一次」也要白拿一份缓存（还会碰 runtime 的懒加载）。
+            nonlocal request
+            if request is None:
+                request = (self._runtime.cache_request if fields is None
+                           else self._runtime.cache_request_for(fields))
+            return request
+
         op = 'find_all_cached' if cached else 'find_all'
         last_exc = None
         for attempt in range(_NULL_ARRAY_TRIES):
             try:
-                raw_found = (self._raw.FindAllBuildCache(scope, cond, self._runtime.cache_request)
+                raw_found = (self._raw.FindAllBuildCache(scope, cond, _request())
                              if cached else self._raw.FindAll(scope, cond))
                 found = _alive(raw_found)
                 if found is not None:
@@ -1149,9 +1170,10 @@ class Element:
                     return out
                 raise self._translate(exc, 'get_raw_sibling') from exc
 
-    def descendants(self, *, cached: bool = True) -> list['Element']:
+    def descendants(self, *, cached: bool = True, fields=None) -> list['Element']:
         """全部后代，扁平列表。"""
-        return self.find_all(scope=SCOPE_DESCENDANTS, cached=cached)
+
+        return self.find_all(scope=SCOPE_DESCENDANTS, cached=cached, fields=fields)
 
     def first_child(self) -> 'Element | None':
         """第一个直接子元素；没有子级返回 None。

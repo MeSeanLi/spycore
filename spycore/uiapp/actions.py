@@ -42,6 +42,7 @@ __all__ = [
     'set_value',
     'toggle',
     'toggle_state',
+    'VERIFY_MODES',
 ]
 
 class ActionUnsupported(RuntimeError):
@@ -116,7 +117,93 @@ def _warn_human_ignored(element, path: str) -> None:
         RuntimeWarning, stacklevel=3)
 
 
-def _click(element, *, button='left', count=1, human=None, hold=0.0):
+#: 三档校验强度（1.1.0）。零等待是默认，**校验要显式买**：
+#:
+#: - ``'none'``：不校验，也不探活。语义与 1.0.0 完全一致，最快；
+#: - ``'alive'``：动作前一次 ``IsWindow``（本机调用，0.8 µs），动作后不复核；
+#: - ``'identity'``：动作前取一次 ``RuntimeId`` 指纹，动作后再现读一次比对。
+#:
+#: 为什么 ``'identity'`` 必须比 RuntimeId 而不是只比 ``IsWindow``：1.0.0 的
+#: ``hwnd_gone`` 只判「原生窗口还在不在」，窗口在、控件被 provider 重建
+#: （Chromium 换节点、WinForms 重排）它一律放行。只比句柄的第三档等于第二档，
+#: 白加一层。邻线 GCS 侧 2026-12-28 的回执也是这个口径。
+VERIFY_MODES = ('none', 'alive', 'identity')
+
+
+def _norm_verify(verify) -> str:
+    if verify is None:
+        return 'none'
+    if not isinstance(verify, str):
+        raise ActionUnsupported(f'verify 只认 none/alive/identity，收到 {verify!r}')
+    mode = verify.strip().lower()
+    if mode not in VERIFY_MODES:
+        raise ActionUnsupported(
+            f'verify 只认 none/alive/identity，收到 {verify!r}')
+    return mode
+
+
+def _live_runtime_id(element) -> tuple:
+    """现问一次 ``RuntimeId``（跨进程一次往返，约 0.1 ms）。"""
+    from .props import PROPERTY_IDS, live_value
+    try:
+        got = live_value(element.raw, PROPERTY_IDS['runtime_id'])
+    except Exception as exc:              # noqa: BLE001
+        from .errors import classify
+        raise classify(exc, op='action', detail='verify.runtime_id') from exc
+    return tuple(got or ())
+
+
+def _alive_or_stale(element, op: str) -> None:
+    from .element import hwnd_gone
+    from .errors import UiaStale
+    if hwnd_gone(element):
+        raise UiaStale('元素已不可达（原生窗口/控件已销毁，进程仍在）', op=op)
+
+
+def _verify_before(element, mode: str):
+    """动作前的准备：``alive`` 探一次句柄，``identity`` 再取一份 RuntimeId。"""
+    if mode == 'none':
+        return None
+    _alive_or_stale(element, 'action')
+    if mode != 'identity':
+        return None
+    from .props import PROPERTY_IDS
+    rid = None
+    cache = getattr(element, '_cache', None)
+    if isinstance(cache, dict):
+        # 缓存树上的元素本地就带着 RuntimeId：动作前那份指纹是白拿的，
+        # 于是 identity 档只付**一次**现读（动作后）。RuntimeId 在元素存续期内
+        # 不变，所以拿缓存值当「动作前」完全等价。
+        rid = cache.get(PROPERTY_IDS['runtime_id'])
+    if rid is None:
+        rid = _live_runtime_id(element)
+    if not rid:
+        # 拿不到 RuntimeId 的 provider 是存在的（少数代理会给空序）。这时没有
+        # 身份判据 —— 明确降级成存活校验并留痕，不装作「验过了」。
+        diag.record('action.verify_no_id')
+    return rid
+
+
+def _verify_after(element, mode: str, before, op: str = 'action') -> None:
+    """动作后的复核：先探活，``identity`` 再比 RuntimeId。
+
+    重建与失效都抛 :class:`UiaStale`，让上层分支到「重定位」而不是「重试同一个
+    指针」。比对上但 ``before`` 为空（无判据）时只做事后探活，日志里已有
+    ``action.verify_no_id`` 那条痕迹。
+    """
+    if mode == 'none':
+        return
+    from .errors import UiaStale
+    _alive_or_stale(element, op)
+    if mode != 'identity' or not before:
+        return
+    after = _live_runtime_id(element)
+    if after != tuple(before):
+        raise UiaStale('控件在动作过程中被重建（RuntimeId 变了）', op=op)
+
+
+def _click(element, *, button='left', count=1, human=None, hold=0.0,
+           verify='none', before=None):
     """先试模式，再退回坐标点击；返回用掉的路径名，便于日志与排查。"""
     wants_human = bool(human) or hold > 0
     if count == 1 and button == 'left':
@@ -129,6 +216,10 @@ def _click(element, *, button='left', count=1, human=None, hold=0.0):
                 _call(pattern, member, ())
             except Exception:              # noqa: BLE001  模式存在但拒绝执行
                 diag.record('action.pattern_refused')
+                # 模式报错有两种可能：provider 就是不支持，或者元素在这一瞬间
+                # 被重建/销毁（这时旧指针自然调不动）。买了校验就必须先分清，
+                # 否则「失效」会被当成「不支持」，下一步坐标回退会点到别处。
+                _verify_after(element, verify, before, 'action')
                 continue
             if wants_human:
                 _warn_human_ignored(element, pattern_name)
@@ -143,15 +234,33 @@ def _click(element, *, button='left', count=1, human=None, hold=0.0):
     return 'point'
 
 
-def click(element, *, button='left', count=1, human=None, hold=0.0):
+def click(element, *, button='left', count=1, human=None, hold=0.0, verify='none'):
     """点一下元素：能用模式就用模式，不行才退坐标点击。返回用掉的路径名。
 
     ``human`` 传 ``True`` 走拟人轨迹（见 :mod:`spycore.uiapp.input` 的
     ``human_like`` 开关），``hold`` 是坐标点击时按下→抬起的间隔（秒）。
     两个参数只对**坐标回退**这条路有意义：走 Invoke/DoDefaultAction 时不碰
     鼠标，自然不会有人手轨迹。
+
+    ``verify``（1.1.0）三档校验强度，默认 ``'none'``（零等待语义不变）：
+
+    - ``'none'``：动作前不探活、动作后不复核，与 1.0.0 完全一致；
+    - ``'alive'``：动作前探一次 ``IsWindow``（约 0.8 µs），动作后不复核；
+    - ``'identity'``：动作前后各读一次 ``RuntimeId`` 比对（每次约 0.1 ms）。
+      窗口还在但控件被 provider 重建（Chromium 换节点、WinForms 重排）也能
+      当场发现 —— 只比句柄做不到这件事。
+
+    买了校验的档位在发现失效/重建时抛 :class:`UiaStale`（不是
+    ``ActionUnsupported``）：上层据此重定位，而不是重试同一个指针。
+    拿不到 RuntimeId 的 provider 会由 ``'identity'`` 降级为存活校验，并在
+    :mod:`spycore.uiapp.diag` 留一条 ``action.verify_no_id``（降级看得见）。
     """
-    return _click(element, button=button, count=count, human=human, hold=hold)
+    mode = _norm_verify(verify)
+    before = _verify_before(element, mode)
+    path = _click(element, button=button, count=count, human=human, hold=hold,
+                  verify=mode, before=before)
+    _verify_after(element, mode, before, 'action')
+    return path
 
 
 def _sibling(element, step):
@@ -214,10 +323,15 @@ SET_VALUE = Action('SetValue', 'Value', 'SetValue')
 
 # ------------------------------------------------------------------ 动作分派
 
+#: 点击类的三种变体。``apply`` 统一走 :func:`click`，于是 ``verify`` 只有一个
+#: 出处（不给就零等待，与 1.0.0 一致）。
+_CLICK_KINDS = {
+    'Click': {},
+    'DoubleClick': {'count': 2},
+    'RightClick': {'button': 'right'},
+}
+
 _ELEMENT_ACTIONS = {
-    'Click': lambda el, args: _click(el),
-    'DoubleClick': lambda el, args: _click(el, count=2),
-    'RightClick': lambda el, args: _click(el, button='right'),
     'SetFocus': lambda el, args: el.raw.SetFocus(),
     'SendKey': lambda el, args: (_focus(el), _input.send_keys(str(args[0])))[-1],
     'SendKeys': lambda el, args: (_focus(el), _input.send_keys(str(args[0])))[-1],
@@ -235,10 +349,17 @@ _ELEMENT_ACTIONS = {
 }
 
 
-def apply(element, action, args=()):
-    """执行一个动作；不认识/做不到都抛 :class:`ActionUnsupported`。"""
+def apply(element, action, args=(), *, verify='none'):
+    """执行一个动作；不认识/做不到都抛 :class:`ActionUnsupported`。
+
+    ``verify`` 只对点击类（``Click`` / ``DoubleClick`` / ``RightClick``）有意义，
+    语义与 :func:`click` 的 ``verify`` 完全一致（默认 ``'none'``）。
+    """
     if element is None:
         raise ActionUnsupported('没有控件可执行动作')
+    spec = _CLICK_KINDS.get(action.name)
+    if spec is not None:
+        return click(element, verify=verify, **spec)
     handler = _ELEMENT_ACTIONS.get(action.name)
     if handler is not None:
         return handler(element, tuple(args))
@@ -332,7 +453,7 @@ def can_apply(element, action) -> bool:
     if action.name in _PROBE_ONLY:
         # GetPattern 是拿模式对象来探路的，拿不到就返回 None，不算"能执行"
         return False
-    if action.name in _ELEMENT_ACTIONS:
+    if action.name in _ELEMENT_ACTIONS or action.name in _CLICK_KINDS:
         return True
     if action.pattern is not None:
         pid = PATTERN_IDS.get(action.pattern)
