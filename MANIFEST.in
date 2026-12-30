@@ -2,11 +2,13 @@
 # 轮子不受这里影响（轮子只装 spycore 包 + py.typed + 类型库生成物）。
 include LICENSE
 include README.md
+include README.zh-CN.md
 include MIGRATION.md
 include pyproject.toml
 
-# 文档三件套（README 里 link 的是这些路径）
+# 文档三件套（README 里 link 的是这些路径）；中文完整参考单独一份
 include pkg/README.md
+include pkg/README.zh-CN.md
 include pkg/API.md
 include pkg/MIGRATION.md
 include pkg/api_surface.txt
