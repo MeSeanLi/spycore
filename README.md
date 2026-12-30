@@ -2,6 +2,8 @@
 
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) [![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml) [![status](https://img.shields.io/badge/status-beta-orange.svg)](#版本)
 
+[English](README.en.md) | 中文（本文，完整参考：每个模块、每处测量陷阱、全部历史）
+
 **A fast, low-overhead Windows UI Automation (UIA) layer for Python.** Talks straight to `IUIAutomation` through `comtypes` — no `uiautomation`, no `pywinauto`, no Win32 wrapper baggage. Built for tools that need the *whole* control tree quickly: desktop RPA, control inspectors, accessibility probes, test harnesses.
 
 - Whole-subtree cached build in one call (`prime_subtree`), then per-level expansion is a local `GetCachedChildren`
