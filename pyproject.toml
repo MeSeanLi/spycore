@@ -46,7 +46,7 @@ classifiers = [
 Homepage = "https://github.com/MeSeanLi/spycore"
 Repository = "https://github.com/MeSeanLi/spycore"
 Issues = "https://github.com/MeSeanLi/spycore/issues"
-Changelog = "https://github.com/MeSeanLi/spycore/blob/main/README.md#changelog"
+Changelog = "https://github.com/MeSeanLi/spycore/blob/main/README.zh-CN.md#changelog"
 Source = "https://github.com/MeSeanLi/spycore/tree/main/spycore"
 
 [tool.setuptools]
